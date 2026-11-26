@@ -1,0 +1,453 @@
+use bevy::input::mouse::MouseWheel;
+use bevy::picking::events::{PointerDragDrop, PointerDragEnd, PointerDragStart, PointerPress};
+use bevy::picking::Pickable;
+use bevy::prelude::*;
+use bevy::text::{Font, FontSize, FontSource};
+
+use crate::inventory::{Inventory, HOTBAR_SLOTS};
+use crate::visuals::Hud;
+use crate::world::ResourceKind;
+
+const NOTICE_BOTTOM: f32 = 92.0; // высота уведомления над низом экрана
+const NOTICE_IN: f32 = 0.18; // появление, сек
+const NOTICE_HOLD: f32 = 1.8; // показ, сек
+const NOTICE_OUT: f32 = 0.45; // исчезновение, сек
+
+const SLOT_SIZE: f32 = 64.0;
+const SLOT_GAP: f32 = 4.0;
+const SLOT_BG: Color = Color::srgba(0.13, 0.36, 0.37, 0.50);
+const SLOT_EDGE: Color = Color::srgba(0.30, 0.58, 0.60, 0.30);
+const SLOT_BG_SEL: Color = Color::srgba(0.30, 0.58, 0.74, 0.62);
+const SLOT_EDGE_SEL: Color = Color::srgba(0.72, 0.92, 1.00, 0.55);
+const SLOT_INDEX: Color = Color::srgba(0.82, 0.94, 0.93, 0.80);
+const SLOT_COUNT: Color = Color::srgb(1.0, 1.0, 1.0);
+
+#[derive(Component)]
+pub(crate) struct Slot(usize);
+#[derive(Component)]
+pub(crate) struct SlotIcon(usize);
+#[derive(Component)]
+pub(crate) struct SlotCount(usize);
+#[derive(Component)]
+pub(crate) struct DragGhost;
+#[derive(Component)]
+pub(crate) struct NoticeRoot;
+#[derive(Component)]
+pub(crate) struct NoticePill;
+#[derive(Component)]
+pub(crate) struct NoticeText;
+
+#[derive(Resource, Default)]
+pub(crate) struct DragState {
+    pub(crate) from: Option<usize>,
+}
+
+/// Уведомление над хотбаром (например, «нельзя добыть руками»).
+#[derive(Resource, Default)]
+pub(crate) struct Notice {
+    text: String,
+    age: f32,
+    active: bool,
+}
+
+impl Notice {
+    pub(crate) fn show(&mut self, text: &str) {
+        if !self.active || self.text != text {
+            self.text = text.to_string();
+            self.age = 0.0;
+        } else if self.age > NOTICE_IN {
+            // повторный триггер — продлеваем показ, не проигрывая появление заново
+            self.age = NOTICE_IN;
+        }
+        self.active = true;
+    }
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct SelectedSlot(usize);
+
+fn icon_for(hud: &Hud, kind: ResourceKind) -> Handle<Image> {
+    match kind {
+        ResourceKind::Tree => hud.wood.clone(),
+        ResourceKind::Rock => hud.stone.clone(),
+    }
+}
+
+/// Число количества: белое, с тёмной обводкой (8 копий текста со смещением). Пока слот пуст — текст пустой.
+fn count_text(slot: &mut ChildSpawnerCommands<'_>, idx: usize, font: &Handle<Font>) {
+    let outline = Color::srgb(0.03, 0.13, 0.14);
+    let offsets: [(f32, f32); 8] = [
+        (-1.3, 0.0),
+        (1.3, 0.0),
+        (0.0, -1.3),
+        (0.0, 1.3),
+        (-1.0, -1.0),
+        (1.0, -1.0),
+        (-1.0, 1.0),
+        (1.0, 1.0),
+    ];
+    let tf = TextFont {
+        font: FontSource::Handle(font.clone()),
+        font_size: FontSize::Px(15.0),
+        ..default()
+    };
+    for (dx, dy) in offsets {
+        slot.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: px(1.0 - dy),
+                right: px(5.0 - dx),
+                ..default()
+            },
+            Text::new(""),
+            tf.clone(),
+            TextColor(outline),
+            SlotCount(idx),
+            Pickable::IGNORE,
+        ));
+    }
+    slot.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            bottom: px(1),
+            right: px(5),
+            ..default()
+        },
+        Text::new(""),
+        tf,
+        TextColor(SLOT_COUNT),
+        SlotCount(idx),
+        Pickable::IGNORE,
+    ));
+}
+
+pub(crate) fn setup_ui(mut commands: Commands, hud: Res<Hud>) {
+    // Уведомление над хотбаром: плашка с белым текстом (невидима, пока нет сообщения)
+    commands
+        .spawn((
+            NoticeRoot,
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: px(NOTICE_BOTTOM),
+                width: percent(100),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|root| {
+            root.spawn((
+                NoticePill,
+                Node {
+                    padding: UiRect::axes(px(18), px(7)),
+                    border: UiRect::all(px(1)),
+                    border_radius: BorderRadius::all(px(12)),
+                    ..default()
+                },
+                BackgroundColor(Color::NONE),
+                BorderColor::all(Color::NONE),
+                Pickable::IGNORE,
+            ))
+            .with_children(|pill| {
+                pill.spawn((
+                    NoticeText,
+                    Text::new(""),
+                    TextFont {
+                        font: FontSource::Handle(hud.font.clone()),
+                        font_size: FontSize::Px(18.0),
+                        ..default()
+                    },
+                    TextColor(Color::srgba(1.0, 1.0, 1.0, 0.0)),
+                    Pickable::IGNORE,
+                ));
+            });
+        });
+
+    // «Призрак» предмета, который тащат мышью
+    commands.spawn((
+        DragGhost,
+        Node {
+            position_type: PositionType::Absolute,
+            width: px(48),
+            height: px(48),
+            ..default()
+        },
+        ImageNode::default(),
+        Visibility::Hidden,
+        GlobalZIndex(100),
+        Pickable::IGNORE,
+    ));
+
+    // Хотбар: ряд слотов снизу, как в starve.io
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: px(8),
+                width: percent(100),
+                justify_content: JustifyContent::Center,
+                column_gap: px(SLOT_GAP),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|row| {
+            for i in 0..HOTBAR_SLOTS {
+                let key = if i == 9 {
+                    "0".to_string()
+                } else {
+                    (i + 1).to_string()
+                };
+                let selected = i == 0;
+
+                row.spawn((
+                    Slot(i),
+                    Node {
+                        width: px(SLOT_SIZE),
+                        height: px(SLOT_SIZE),
+                        border: UiRect::all(px(1)),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        border_radius: BorderRadius::all(px(10)),
+                        ..default()
+                    },
+                    BackgroundColor(if selected { SLOT_BG_SEL } else { SLOT_BG }),
+                    BorderColor::all(if selected { SLOT_EDGE_SEL } else { SLOT_EDGE }),
+                ))
+                .observe(on_slot_press)
+                .observe(on_slot_drag_start)
+                .observe(on_slot_drag_end)
+                .observe(on_slot_drop)
+                .with_children(|slot| {
+                    // иконка (скрыта, пока слот пуст)
+                    slot.spawn((
+                        Node {
+                            width: px(48),
+                            height: px(48),
+                            ..default()
+                        },
+                        ImageNode::default(),
+                        Visibility::Hidden,
+                        SlotIcon(i),
+                        Pickable::IGNORE,
+                    ));
+                    // номер слота — сверху слева
+                    slot.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            top: px(1),
+                            left: px(6),
+                            ..default()
+                        },
+                        Text::new(key),
+                        TextFont {
+                            font: FontSource::Handle(hud.font.clone()),
+                            font_size: FontSize::Px(13.0),
+                            ..default()
+                        },
+                        TextColor(SLOT_INDEX),
+                        Pickable::IGNORE,
+                    ));
+                    // количество — снизу справа
+                    count_text(slot, i, &hud.font);
+                });
+            }
+        });
+}
+
+// ----------------------- Перетаскивание предметов -----------------------------
+
+fn on_slot_press(ev: On<PointerPress>, slots: Query<&Slot>, mut sel: ResMut<SelectedSlot>) {
+    if let Ok(slot) = slots.get(ev.entity) {
+        if sel.0 != slot.0 {
+            sel.0 = slot.0;
+        }
+    }
+}
+
+fn on_slot_drag_start(
+    ev: On<PointerDragStart>,
+    slots: Query<&Slot>,
+    inv: Res<Inventory>,
+    mut drag: ResMut<DragState>,
+) {
+    if let Ok(slot) = slots.get(ev.entity) {
+        if inv.slots[slot.0].is_some() {
+            drag.from = Some(slot.0);
+        }
+    }
+}
+
+fn on_slot_drag_end(_: On<PointerDragEnd>, mut drag: ResMut<DragState>) {
+    drag.from = None;
+}
+
+fn on_slot_drop(ev: On<PointerDragDrop>, slots: Query<&Slot>, mut inv: ResMut<Inventory>) {
+    if let (Ok(to), Ok(from)) = (slots.get(ev.entity), slots.get(ev.dropped)) {
+        inv.move_slot(from.0, to.0);
+    }
+}
+
+pub(crate) fn drag_ghost(
+    window: Single<&Window>,
+    drag: Res<DragState>,
+    inv: Res<Inventory>,
+    hud: Res<Hud>,
+    ghost: Single<(&mut Node, &mut ImageNode, &mut Visibility), With<DragGhost>>,
+) {
+    let (mut node, mut img, mut vis) = ghost.into_inner();
+    let stack = drag.from.and_then(|i| inv.slots[i]);
+    match (stack, window.cursor_position()) {
+        (Some(st), Some(c)) => {
+            node.left = px(c.x - 24.0);
+            node.top = px(c.y - 24.0);
+            img.image = icon_for(&hud, st.kind);
+            *vis = Visibility::Inherited;
+        }
+        _ => *vis = Visibility::Hidden,
+    }
+}
+
+/// Выбор слота: клавиши 1..0, колесо мыши (клик по слоту — в on_slot_press).
+pub(crate) fn select_slot(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut wheel: MessageReader<MouseWheel>,
+    mut sel: ResMut<SelectedSlot>,
+) {
+    // колесо мыши: вверх — предыдущий слот, вниз — следующий (по кругу); с Ctrl колесо — это зум
+    let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
+    for ev in wheel.read() {
+        if ctrl {
+            continue;
+        }
+        if ev.y > 0.0 {
+            sel.0 = (sel.0 + HOTBAR_SLOTS - 1) % HOTBAR_SLOTS;
+        } else if ev.y < 0.0 {
+            sel.0 = (sel.0 + 1) % HOTBAR_SLOTS;
+        }
+    }
+    const SLOT_KEYS: [KeyCode; HOTBAR_SLOTS] = [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+        KeyCode::Digit5,
+        KeyCode::Digit6,
+        KeyCode::Digit7,
+        KeyCode::Digit8,
+        KeyCode::Digit9,
+        KeyCode::Digit0,
+    ];
+    for (i, k) in SLOT_KEYS.iter().enumerate() {
+        if keys.just_pressed(*k) && sel.0 != i {
+            sel.0 = i;
+        }
+    }
+}
+
+pub(crate) fn update_slot_highlight(
+    sel: Res<SelectedSlot>,
+    mut slots: Query<(&Slot, &mut BackgroundColor, &mut BorderColor)>,
+) {
+    if !sel.is_changed() {
+        return;
+    }
+    for (slot, mut bg, mut border) in &mut slots {
+        let on = slot.0 == sel.0;
+        bg.0 = if on { SLOT_BG_SEL } else { SLOT_BG };
+        *border = BorderColor::all(if on { SLOT_EDGE_SEL } else { SLOT_EDGE });
+    }
+}
+
+pub(crate) fn reset_drag(mut d: ResMut<DragState>) {
+    d.from = None;
+}
+
+/// Курсор над полосой хотбара (клики там не должны бить).
+pub(crate) fn cursor_over_hotbar(window: &Window) -> bool {
+    let Some(c) = window.cursor_position() else {
+        return false;
+    };
+    let total_w = HOTBAR_SLOTS as f32 * SLOT_SIZE + (HOTBAR_SLOTS as f32 - 1.0) * SLOT_GAP;
+    let half = total_w * 0.5 + 6.0;
+    let mid = window.width() * 0.5;
+    c.y > window.height() - (SLOT_SIZE + 16.0) && c.x > mid - half && c.x < mid + half
+}
+
+/// Появление (с подъёмом) -> показ -> плавное исчезновение уведомления.
+pub(crate) fn update_notice(
+    time: Res<Time>,
+    mut notice: ResMut<Notice>,
+    mut last_alpha: Local<f32>,
+    root: Single<&mut Node, With<NoticeRoot>>,
+    pill: Single<(&mut BackgroundColor, &mut BorderColor), With<NoticePill>>,
+    text: Single<(&mut Text, &mut TextColor), With<NoticeText>>,
+) {
+    let (mut bg, mut border) = pill.into_inner();
+    let (mut txt, mut txt_col) = text.into_inner();
+    let mut root = root.into_inner();
+
+    if **txt != notice.text {
+        **txt = notice.text.clone();
+    }
+
+    let (alpha, lift) = if notice.active {
+        notice.age += time.delta_secs();
+        let a = notice.age;
+        if a < NOTICE_IN {
+            let k = a / NOTICE_IN;
+            let e = 1.0 - (1.0 - k) * (1.0 - k);
+            (e, (e - 1.0) * 10.0)
+        } else if a < NOTICE_IN + NOTICE_HOLD {
+            (1.0, 0.0)
+        } else if a < NOTICE_IN + NOTICE_HOLD + NOTICE_OUT {
+            let k = (a - NOTICE_IN - NOTICE_HOLD) / NOTICE_OUT;
+            (1.0 - k, k * 8.0)
+        } else {
+            notice.active = false;
+            (0.0, 0.0)
+        }
+    } else {
+        (0.0, 0.0)
+    };
+
+    if alpha == *last_alpha && lift == 0.0 {
+        return;
+    }
+    *last_alpha = alpha;
+
+    root.bottom = px(NOTICE_BOTTOM + lift);
+    // уведомление — чистый текст: без фона, рамки и обводки
+    *bg = BackgroundColor(Color::NONE);
+    *border = BorderColor::all(Color::NONE);
+    txt_col.0 = Color::srgba(1.0, 1.0, 1.0, alpha);
+}
+
+pub(crate) fn update_ui(
+    inv: Res<Inventory>,
+    drag: Res<DragState>,
+    hud: Res<Hud>,
+    mut icons: Query<(&SlotIcon, &mut ImageNode, &mut Visibility)>,
+    mut counts: Query<(&SlotCount, &mut Text)>,
+) {
+    if !(inv.is_changed() || drag.is_changed()) {
+        return;
+    }
+    for (icon, mut img, mut vis) in &mut icons {
+        match inv.slots[icon.0] {
+            Some(st) => {
+                img.image = icon_for(&hud, st.kind);
+                let a = if drag.from == Some(icon.0) { 0.35 } else { 1.0 };
+                img.color = Color::srgba(1.0, 1.0, 1.0, a);
+                *vis = Visibility::Inherited;
+            }
+            None => *vis = Visibility::Hidden,
+        }
+    }
+    for (cnt, mut text) in &mut counts {
+        **text = match inv.slots[cnt.0] {
+            Some(st) => format!("x{}", st.n),
+            None => String::new(),
+        };
+    }
+}

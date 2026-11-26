@@ -1,0 +1,14 @@
+[package]
+name = "starvemania"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bevy = "0.20"   # semver закрепит за 0.20.x — на 0.21 молча не перепрыгнет
+
+# Быстрая отладочная сборка: движок оптимизирован, наш код — нет
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3

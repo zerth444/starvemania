@@ -1,0 +1,93 @@
+//! STARVEMANIA — прототип v0.11 (Bevy 0.20)
+//! Главное меню -> игра. WASD — движение, мышь — поворот, ЛКМ — удар (зажать = серия), Esc — пауза.
+//! Дерево — рукой (по 1 за удар), камень — пока нет.
+
+mod camera;
+mod hud;
+mod inventory;
+mod menu;
+mod player;
+mod save;
+mod visuals;
+mod world;
+
+use bevy::prelude::*;
+use bevy::window::WindowResolution;
+
+use camera::{camera_follow, camera_zoom, setup_camera, CameraZoom};
+use hud::{
+    drag_ghost, reset_drag, select_slot, setup_ui, update_notice, update_slot_highlight, update_ui,
+    DragState, Notice, SelectedSlot,
+};
+use inventory::Inventory;
+use menu::{spawn_main_menu, spawn_menu, toggle_menu};
+use player::{
+    advance_swing, aim_player, animate_hands, attack_input, move_player, player_shadow_follow,
+    setup_player,
+};
+use visuals::setup_shared;
+use world::{resource_feedback, setup_world, y_sort, Rng};
+
+#[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum GameState {
+    #[default]
+    MainMenu,
+    Playing,
+    Menu,
+}
+
+fn main() {
+    App::new()
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Starvemania — prototype v0.11".into(),
+                resolution: WindowResolution::new(1280, 720),
+                ..default()
+            }),
+            ..default()
+        }))
+        .insert_resource(ClearColor(Color::srgb(0.08, 0.14, 0.09)))
+        .insert_resource(Rng(0x5A9E_7C31_0B26_2026))
+        .init_resource::<Inventory>()
+        .init_resource::<SelectedSlot>()
+        .init_resource::<DragState>()
+        .insert_resource(CameraZoom(1.0))
+        .init_resource::<Notice>()
+        .init_state::<GameState>()
+        .add_systems(
+            Startup,
+            (
+                setup_shared,
+                setup_world,
+                setup_player,
+                setup_camera,
+                setup_ui,
+            )
+                .chain(),
+        )
+        .add_systems(
+            Update,
+            (
+                aim_player,
+                move_player,
+                attack_input,
+                advance_swing,
+                animate_hands,
+                resource_feedback,
+                player_shadow_follow,
+                y_sort,
+                camera_follow,
+                camera_zoom,
+                update_notice,
+                update_ui,
+                select_slot,
+                update_slot_highlight,
+            )
+                .chain()
+                .run_if(in_state(GameState::Playing)),
+        )
+        .add_systems(Update, (toggle_menu, drag_ghost))
+        .add_systems(OnEnter(GameState::MainMenu), (spawn_main_menu, reset_drag))
+        .add_systems(OnEnter(GameState::Menu), (spawn_menu, reset_drag))
+        .run();
+}
