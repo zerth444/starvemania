@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 use std::f32::consts::PI;
 
+use crate::berries::BerryBush;
 use crate::hud::{cursor_over_hotbar, DragState, Notice};
 use crate::inventory::Inventory;
 use crate::visuals::Shared;
@@ -212,7 +213,13 @@ pub(crate) fn advance_swing(
     mut notice: ResMut<Notice>,
     player: Single<(&Transform, &mut AttackState), With<Player>>,
     mut resources: Query<
-        (Entity, &Transform, &Resource, &mut Feedback, &Collider),
+        (
+            &Transform,
+            &Resource,
+            &mut Feedback,
+            &Collider,
+            Option<&mut BerryBush>,
+        ),
         Without<Player>,
     >,
 ) {
@@ -227,41 +234,38 @@ pub(crate) fn advance_swing(
         swing.hit_done = true;
         let p_pos = p_tf.translation.truncate();
 
-        // Цель выбирается только в конусе перед игроком: берём ту, что ближе всего к направлению взгляда.
+        // Один взмах задевает каждый ресурс в конусе перед игроком.
         let facing = (p_tf.rotation * Vec3::X).truncate().normalize_or_zero();
-        let mut best: Option<(Entity, Vec2, f32)> = None;
-        for (e, tf, _, _, col) in resources.iter() {
-            let r_pos = tf.translation.truncate();
-            let to = r_pos - p_pos;
+        for (tf, res, mut fb, col, bush) in &mut resources {
+            let to = tf.translation.truncate() - p_pos;
             let d = to.length();
-            if d > PLAYER_R + col.radius + REACH || d < 0.001 {
+            if !(0.001..=PLAYER_R + col.radius + REACH).contains(&d) {
                 continue;
             }
             let ang = facing.dot(to / d).clamp(-1.0, 1.0).acos();
             // чем крупнее объект и чем ближе он, тем шире допуск по углу
             let tol = AIM_CONE + (col.radius / d).clamp(0.0, 1.0).asin();
-            if ang <= tol && best.map_or(true, |b| ang < b.2) {
-                best = Some((e, r_pos, ang));
+            if ang > tol {
+                continue;
             }
-        }
 
-        if let Some((e, _, _)) = best {
-            let (_, _, res, mut fb, _) = resources.get_mut(e).unwrap();
-            let kind = res.kind;
-            match kind {
+            let (shake, pulse) = match res.kind {
                 ResourceKind::Tree => {
-                    fb.shake = 1.0;
-                    fb.pulse = 1.0;
+                    inv.add(ResourceKind::Tree, WOOD_PER_HIT);
+                    (1.0, 1.0)
                 }
                 ResourceKind::Rock => {
-                    fb.shake = 0.5;
-                    fb.pulse = 0.4;
+                    notice.show("You can’t mine this with your hands");
+                    (0.5, 0.4)
                 }
-            }
-            match kind.hand_block_message() {
-                Some(msg) => notice.show(msg),
-                None => inv.add(kind, WOOD_PER_HIT),
-            }
+                ResourceKind::Berry => {
+                    let Some(mut bush) = bush else { continue };
+                    bush.harvest(&mut inv);
+                    (0.55, 0.65)
+                }
+            };
+            fb.shake = shake;
+            fb.pulse = pulse;
         }
     }
     atk.swing = if swing.t >= 1.0 { None } else { Some(swing) };
@@ -299,4 +303,98 @@ pub(crate) fn player_shadow_follow(
     mut shadow: Single<&mut Transform, (With<PlayerShadow>, Without<Player>)>,
 ) {
     shadow.translation = Vec3::new(player.translation.x, player.translation.y - 14.0, 0.5);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn one_swing_hits_all_in_range_and_in_front_once() {
+        for (second_kind, second_pos, second_radius, second_shake, wood, berries) in [
+            (
+                ResourceKind::Tree,
+                Vec3::new(65.0, -46.0, 0.0),
+                45.0,
+                1.0,
+                2,
+                0,
+            ),
+            (
+                ResourceKind::Rock,
+                Vec3::new(54.0, -42.0, 0.0),
+                32.0,
+                0.5,
+                1,
+                0,
+            ),
+            (
+                ResourceKind::Berry,
+                Vec3::new(57.0, -43.0, 0.0),
+                35.0,
+                0.55,
+                1,
+                1,
+            ),
+        ] {
+            let mut world = World::new();
+            let mut time = Time::<()>::default();
+            time.advance_by(Duration::from_millis(170));
+            world.insert_resource(time);
+            world.init_resource::<Inventory>();
+            world.init_resource::<Notice>();
+            world.spawn((
+                Player,
+                Transform::default(),
+                AttackState {
+                    cooldown: ATTACK_COOLDOWN,
+                    swing: Some(Swing {
+                        t: 0.0,
+                        hit_done: false,
+                        hand: 1.0,
+                    }),
+                    next_hand: -1.0,
+                },
+            ));
+            let targets = [
+                (ResourceKind::Tree, Vec3::new(65.0, 46.0, 0.0), 45.0, 1.0),
+                (second_kind, second_pos, second_radius, second_shake),
+                (ResourceKind::Tree, Vec3::new(160.0, 0.0, 0.0), 45.0, 0.0),
+                (ResourceKind::Tree, Vec3::new(-75.0, 0.0, 0.0), 45.0, 0.0),
+            ];
+            let targets = targets.map(|(kind, pos, radius, expected_shake)| {
+                let mut target = world.spawn((
+                    Resource { kind },
+                    Transform::from_translation(pos),
+                    Collider { radius },
+                    Feedback {
+                        shake: 0.0,
+                        pulse: 0.0,
+                    },
+                ));
+                if kind == ResourceKind::Berry {
+                    target.insert(BerryBush::default());
+                }
+                (target.id(), expected_shake)
+            });
+
+            world.run_system_cached(advance_swing).unwrap();
+            for (id, expected_shake) in targets {
+                assert_eq!(world.get::<Feedback>(id).unwrap().shake, expected_shake);
+            }
+            world.run_system_cached(advance_swing).unwrap();
+            let amount = |kind| {
+                world
+                    .resource::<Inventory>()
+                    .slots
+                    .iter()
+                    .flatten()
+                    .find(|stack| stack.kind == kind)
+                    .map_or(0, |stack| stack.n)
+            };
+            assert_eq!(amount(ResourceKind::Tree), wood);
+            assert_eq!(amount(ResourceKind::Berry), berries);
+        }
+    }
 }

@@ -18,14 +18,16 @@ pub(crate) struct Inventory {
 
 impl Inventory {
     /// Добавляет в существующую стопку этого типа, иначе в первый свободный слот.
-    pub(crate) fn add(&mut self, kind: ResourceKind, n: u32) {
+    pub(crate) fn add(&mut self, kind: ResourceKind, n: u32) -> bool {
         if let Some(st) = self.slots.iter_mut().flatten().find(|st| st.kind == kind) {
             st.n += n;
-            return;
+            return true;
         }
         if let Some(slot) = self.slots.iter_mut().find(|sl| sl.is_none()) {
             *slot = Some(Stack { kind, n });
+            return true;
         }
+        false
     }
 
     /// Перенос между слотами: пустой — перемещает, тот же тип — сливает, иначе меняет местами.

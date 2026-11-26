@@ -1,7 +1,8 @@
 //! STARVEMANIA — прототип v0.11 (Bevy 0.20)
 //! Главное меню -> игра. WASD — движение, мышь — поворот, ЛКМ — удар (зажать = серия), Esc — пауза.
-//! Дерево — рукой (по 1 за удар), камень — пока нет.
+//! Древесину и ягоды можно собирать руками.
 
+mod berries;
 mod camera;
 mod hud;
 mod inventory;
@@ -14,6 +15,7 @@ mod world;
 use bevy::prelude::*;
 use bevy::window::WindowResolution;
 
+use berries::update_berry_bushes;
 use camera::{camera_follow, camera_zoom, setup_camera, CameraZoom};
 use hud::{
     drag_ghost, reset_drag, select_slot, setup_ui, update_notice, update_slot_highlight, update_ui,
@@ -27,6 +29,8 @@ use player::{
 };
 use visuals::setup_shared;
 use world::{resource_feedback, setup_world, y_sort, Rng};
+
+const WORLD_SEED: u64 = 0x5A9E_7C31_0B26_2026;
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 enum GameState {
@@ -47,7 +51,7 @@ fn main() {
             ..default()
         }))
         .insert_resource(ClearColor(Color::srgb(0.08, 0.14, 0.09)))
-        .insert_resource(Rng(0x5A9E_7C31_0B26_2026))
+        .insert_resource(Rng(WORLD_SEED))
         .init_resource::<Inventory>()
         .init_resource::<SelectedSlot>()
         .init_resource::<DragState>()
@@ -72,6 +76,7 @@ fn main() {
                 move_player,
                 attack_input,
                 advance_swing,
+                update_berry_bushes,
                 animate_hands,
                 resource_feedback,
                 player_shadow_follow,

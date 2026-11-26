@@ -3,13 +3,15 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::text::Font;
-use std::f32::consts::{FRAC_PI_2, PI};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 const ICON_PX: usize = 96; // размер процедурных иконок
 
-const COL_TREE: Color = Color::srgb(0.20, 0.45, 0.26);
-const COL_TREE_LIGHT: Color = Color::srgb(0.25, 0.52, 0.30);
-const COL_TREE_OUTLINE: Color = Color::srgb(0.13, 0.32, 0.17);
+const COL_TREE: Color = Color::srgb(0.20, 0.51, 0.33);
+const COL_TREE_LIGHT: Color = Color::srgb(0.30, 0.57, 0.36);
+const COL_TREE_OUTLINE: Color = Color::srgb(0.13, 0.36, 0.25);
+const COL_TREE_HIGHLIGHT: Color = Color::srgba(0.67, 0.83, 0.49, 0.17);
+const COL_TREE_WOOD: Color = Color::srgb(0.39, 0.27, 0.17);
 const COL_STONE: Color = Color::srgb(0.93, 0.94, 0.95);
 const COL_STONE_OUTLINE: Color = Color::srgb(0.74, 0.77, 0.80);
 const COL_BODY: Color = Color::srgb(0.82, 0.92, 0.94);
@@ -20,6 +22,7 @@ const COL_EYE: Color = Color::srgb(0.07, 0.07, 0.09);
 pub(crate) struct Hud {
     pub(crate) wood: Handle<Image>,
     pub(crate) stone: Handle<Image>,
+    pub(crate) berry: Handle<Image>,
     pub(crate) font: Handle<Font>,
 }
 
@@ -31,10 +34,18 @@ pub(crate) struct Shared {
     pub(crate) body_outline_mesh: Handle<Mesh>,
     pub(crate) stone_poly: Handle<Mesh>,
     pub(crate) flower: Handle<Mesh>,
+    pub(crate) bush_canopy: Handle<Mesh>,
     pub(crate) shadow: Handle<ColorMaterial>,
     pub(crate) tree_a: Handle<ColorMaterial>,
     pub(crate) tree_b: Handle<ColorMaterial>,
     pub(crate) tree_outline: Handle<ColorMaterial>,
+    pub(crate) tree_highlight: Handle<ColorMaterial>,
+    pub(crate) tree_wood: Handle<ColorMaterial>,
+    pub(crate) bush_green: Handle<ColorMaterial>,
+    pub(crate) bush_outline: Handle<ColorMaterial>,
+    pub(crate) bush_highlight: Handle<ColorMaterial>,
+    pub(crate) berry: Handle<ColorMaterial>,
+    pub(crate) berry_glint: Handle<ColorMaterial>,
     pub(crate) stone: Handle<ColorMaterial>,
     pub(crate) stone_outline: Handle<ColorMaterial>,
     pub(crate) stone_facet: Handle<ColorMaterial>,
@@ -64,6 +75,37 @@ fn rounded_rect_mesh(w: f32, h: f32, corner_r: f32, seg: usize) -> Mesh {
             positions.push([cx + corner_r * a.cos(), cy + corner_r * a.sin(), 0.0]);
         }
     }
+    triangle_fan_mesh(positions)
+}
+
+fn bush_canopy_mesh() -> Mesh {
+    let leaf_lengths = [1.02, 0.94, 1.08, 0.92, 1.05, 0.96, 1.00, 0.93];
+    let step = TAU / leaf_lengths.len() as f32;
+    let profile = [
+        (-0.50, 0.0),
+        (-0.38, 0.18),
+        (-0.27, 0.34),
+        (-0.16, 0.54),
+        (-0.07, 0.78),
+        (0.0, 1.0),
+        (0.07, 0.78),
+        (0.16, 0.54),
+        (0.27, 0.34),
+        (0.38, 0.18),
+    ];
+
+    let mut positions = vec![[0.0, 0.0, 0.0]];
+    for (i, tip) in leaf_lengths.into_iter().enumerate() {
+        for (offset, taper) in profile {
+            let radius = 0.69 + (tip - 0.69) * taper;
+            let point = Vec2::from_angle((i as f32 + offset) * step) * radius;
+            positions.push([point.x, point.y, 0.0]);
+        }
+    }
+    triangle_fan_mesh(positions)
+}
+
+fn triangle_fan_mesh(positions: Vec<[f32; 3]>) -> Mesh {
     let n = positions.len() as u32;
     let mut indices = Vec::with_capacity((n as usize - 1) * 3);
     for i in 1..n - 1 {
@@ -202,6 +244,27 @@ fn make_stone_icon() -> Image {
     cv.into_image()
 }
 
+fn make_berry_icon() -> Image {
+    let mut cv = Canvas::new(ICON_PX);
+    cv.paint(rgb(0x5EA662, 1.0), |p| {
+        sd_capsule(p, Vec2::new(43.0, 23.0), Vec2::new(57.0, 15.0), 7.0)
+    });
+    for (center, radius) in [
+        (Vec2::new(35.0, 42.0), 17.0),
+        (Vec2::new(63.0, 48.0), 17.0),
+        (Vec2::new(45.0, 67.0), 19.0),
+    ] {
+        for (offset, size, color) in [
+            (Vec2::ZERO, radius, 0x562D69),
+            (Vec2::new(-1.0, -2.0), radius - 2.5, 0xA355B0),
+            (Vec2::new(-5.0, -6.0), 3.5, 0xE3A8D9),
+        ] {
+            cv.paint(rgb(color, 1.0), |p| sd_circle(p, center + offset, size));
+        }
+    }
+    cv.into_image()
+}
+
 pub(crate) fn setup_shared(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -212,6 +275,7 @@ pub(crate) fn setup_shared(
     commands.insert_resource(Hud {
         wood: images.add(make_wood_icon()),
         stone: images.add(make_stone_icon()),
+        berry: images.add(make_berry_icon()),
         font: fonts.add(Font::from_bytes(HUD_FONT.to_vec())),
     });
     commands.insert_resource(Shared {
@@ -221,10 +285,18 @@ pub(crate) fn setup_shared(
         body_outline_mesh: meshes.add(rounded_rect_mesh(35.0, 47.0, 9.5, 8)),
         stone_poly: meshes.add(RegularPolygon::new(1.0, 7)),
         flower: meshes.add(RegularPolygon::new(1.0, 6)),
+        bush_canopy: meshes.add(bush_canopy_mesh()),
         shadow: mats.add(Color::srgba(0.0, 0.0, 0.0, 0.18)),
         tree_a: mats.add(COL_TREE),
         tree_b: mats.add(COL_TREE_LIGHT),
         tree_outline: mats.add(COL_TREE_OUTLINE),
+        tree_highlight: mats.add(COL_TREE_HIGHLIGHT),
+        tree_wood: mats.add(COL_TREE_WOOD),
+        bush_green: mats.add(Color::srgb(0.21, 0.46, 0.32)),
+        bush_outline: mats.add(Color::srgb(0.11, 0.29, 0.21)),
+        bush_highlight: mats.add(Color::srgb(0.24, 0.49, 0.34)),
+        berry: mats.add(Color::srgb(0.49, 0.24, 0.60)),
+        berry_glint: mats.add(Color::srgb(0.70, 0.45, 0.76)),
         stone: mats.add(COL_STONE),
         stone_outline: mats.add(COL_STONE_OUTLINE),
         stone_facet: mats.add(Color::srgba(0.74, 0.77, 0.80, 0.35)),

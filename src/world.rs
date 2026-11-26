@@ -1,12 +1,15 @@
+use bevy::ecs::system::EntityCommands;
 use bevy::prelude::*;
 use std::f32::consts::PI;
 
+use crate::berries::{BerryBush, BushBerry, MAX_BERRIES};
 use crate::{player::Player, visuals::Shared};
 
 pub(crate) const WORLD_HALF: f32 = 1600.0;
 
 const TREE_COUNT: usize = 80;
 const ROCK_COUNT: usize = 40;
+const BUSH_COUNT: usize = 12;
 
 const COL_GRASS: Color = Color::srgb(0.17, 0.32, 0.19);
 const COL_GRASS_FRAME: Color = Color::srgb(0.12, 0.24, 0.14);
@@ -20,6 +23,7 @@ pub(crate) struct Collider {
 pub(crate) enum ResourceKind {
     Tree,
     Rock,
+    Berry,
 }
 
 #[derive(Component)]
@@ -35,17 +39,6 @@ pub(crate) struct Feedback {
 pub(crate) struct ResourceVisual {
     base_pos: Vec3,
     base_scale: Vec3,
-}
-
-impl ResourceKind {
-    /// Если ресурс нельзя добыть голыми руками — сообщение для игрока.
-    /// Когда появятся инструменты, здесь будет проверка предмета в руке.
-    pub(crate) fn hand_block_message(self) -> Option<&'static str> {
-        match self {
-            ResourceKind::Tree => None,
-            ResourceKind::Rock => Some("You can’t mine this with your hands"),
-        }
-    }
 }
 
 #[derive(Resource)]
@@ -155,170 +148,342 @@ pub(crate) fn setup_world(
         ));
     }
 
-    let mut placed: Vec<(Vec2, f32)> = vec![(Vec2::ZERO, 180.0)];
+    for (resource, pos) in resource_placements(&mut rng) {
+        spawn_resource(&mut commands, &sh, resource, pos);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ResourceSpawn {
+    kind: ResourceKind,
+    size: f32,
+    angle: f32,
+    branch_reach: Option<f32>,
+}
+
+impl ResourceSpawn {
+    fn sample(kind: ResourceKind, rng: &mut Rng) -> Self {
+        match kind {
+            ResourceKind::Tree => {
+                let size = rng.range(86.0, 116.0);
+                let angle = rng.range(0.0, 4.0).floor() * (PI / 2.0);
+                let branch_reach = rng.range(0.79, 0.83);
+                Self {
+                    kind,
+                    size,
+                    angle,
+                    branch_reach: (rng.f32() < 0.40).then_some(branch_reach),
+                }
+            }
+            ResourceKind::Rock => Self {
+                kind,
+                size: rng.range(30.0, 40.0),
+                angle: rng.range(0.0, PI),
+                branch_reach: None,
+            },
+            ResourceKind::Berry => Self {
+                kind,
+                size: rng.range(39.0, 49.0),
+                angle: rng.range(0.0, 2.0 * PI),
+                branch_reach: None,
+            },
+        }
+    }
+
+    fn collider_radius(self) -> f32 {
+        self.size
+            * match self.kind {
+                ResourceKind::Tree => 0.45,
+                ResourceKind::Rock => 0.95,
+                ResourceKind::Berry => 0.78,
+            }
+    }
+
+    fn footprint(self) -> f32 {
+        self.size
+            * match self.kind {
+                ResourceKind::Tree if self.branch_reach.is_some() => 1.10,
+                ResourceKind::Tree => 0.66,
+                ResourceKind::Rock | ResourceKind::Berry => 1.10,
+            }
+    }
+}
+
+fn pair_distance(first: ResourceSpawn, second: ResourceSpawn) -> f32 {
+    let collision_clearance = first.collider_radius() + second.collider_radius() + 12.0;
+    let visual_clearance = (first.footprint() + second.footprint()) * 0.72;
+    collision_clearance.max(visual_clearance)
+}
+
+fn resource_placements(rng: &mut Rng) -> Vec<(ResourceSpawn, Vec2)> {
+    const GROUP_GAP: f32 = 26.0;
+    const SPAWN_CLEARANCE: f32 = 180.0;
+
+    let mut kinds = Vec::with_capacity(TREE_COUNT + ROCK_COUNT + BUSH_COUNT);
     for (kind, count) in [
         (ResourceKind::Tree, TREE_COUNT),
         (ResourceKind::Rock, ROCK_COUNT),
+        (ResourceKind::Berry, BUSH_COUNT),
     ] {
-        for _ in 0..count {
-            for _attempt in 0..60 {
-                let pos = Vec2::new(
-                    rng.range(-WORLD_HALF + 130.0, WORLD_HALF - 130.0),
-                    rng.range(-WORLD_HALF + 130.0, WORLD_HALF - 130.0),
-                );
-                let r = match kind {
-                    ResourceKind::Tree => 52.0,
-                    ResourceKind::Rock => 40.0,
-                };
-                if placed.iter().all(|(p, pr)| p.distance(pos) > pr + r + 26.0) {
-                    placed.push((pos, r));
-                    spawn_resource(&mut commands, &sh, &mut rng, kind, pos);
-                    break;
-                }
+        kinds.extend(std::iter::repeat_n(kind, count));
+    }
+    // Смешиваем очередь заранее, чтобы в одну пару могли попасть разные ресурсы.
+    for i in (1..kinds.len()).rev() {
+        let j = (rng.f32() * (i + 1) as f32) as usize;
+        kinds.swap(i, j);
+    }
+
+    let resource_count = kinds.len();
+    let mut groups = Vec::new();
+    while let Some(kind) = kinds.pop() {
+        let first = ResourceSpawn::sample(kind, rng);
+        let second = if rng.f32() < 0.42 {
+            kinds.pop().map(|kind| ResourceSpawn::sample(kind, rng))
+        } else {
+            None
+        };
+        groups.push((first, second));
+    }
+
+    // Крупным группам нужно больше свободного места. Мелкие заполнят промежутки после них.
+    let group_size = |(first, second): &(ResourceSpawn, Option<ResourceSpawn>)| {
+        first.footprint() + second.map_or(0.0, ResourceSpawn::footprint)
+    };
+    groups.sort_by(|a, b| group_size(b).total_cmp(&group_size(a)));
+
+    let mut placed: Vec<(ResourceSpawn, Vec2)> = Vec::with_capacity(resource_count);
+    for (first, second) in groups {
+        let half_distance = second.map_or(0.0, |second| pair_distance(first, second) * 0.5);
+        for _ in 0..500 {
+            let center = Vec2::new(
+                rng.range(-WORLD_HALF, WORLD_HALF),
+                rng.range(-WORLD_HALF, WORLD_HALF),
+            );
+            let offset = Vec2::from_angle(rng.range(0.0, 2.0 * PI)) * half_distance;
+            let group = [
+                Some((first, center - offset)),
+                second.map(|second| (second, center + offset)),
+            ];
+
+            // Проверяем группу целиком и держим зазор между всеми соседними группами.
+            if group.iter().flatten().all(|&(resource, pos)| {
+                let footprint = resource.footprint();
+                pos.abs().max_element() + footprint <= WORLD_HALF
+                    && pos.length() >= SPAWN_CLEARANCE + footprint
+                    && placed.iter().all(|&(other, other_pos)| {
+                        let min_distance = footprint + other.footprint() + GROUP_GAP;
+                        pos.distance_squared(other_pos) >= min_distance * min_distance
+                    })
+            }) {
+                placed.extend(group.into_iter().flatten());
+                break;
             }
+        }
+    }
+    placed
+}
+
+fn spawn_resource(commands: &mut Commands, sh: &Shared, resource: ResourceSpawn, pos: Vec2) {
+    let root_z = 10.0 - pos.y * 0.001;
+    let mut root = commands.spawn((
+        Resource {
+            kind: resource.kind,
+        },
+        Collider {
+            radius: resource.collider_radius(),
+        },
+        Feedback {
+            shake: 0.0,
+            pulse: 0.0,
+        },
+        Transform::from_xyz(pos.x, pos.y, root_z),
+        Visibility::default(),
+    ));
+    if resource.kind == ResourceKind::Berry {
+        root.insert(BerryBush::default());
+    }
+    root.with_children(|children| match resource.kind {
+        ResourceKind::Tree => spawn_tree_visuals(children, sh, resource),
+        ResourceKind::Rock => spawn_rock_visuals(children, sh, resource, root_z),
+        ResourceKind::Berry => spawn_bush_visuals(children, sh, resource),
+    });
+}
+
+fn spawn_resource_visual<'a>(
+    children: &'a mut ChildSpawnerCommands<'_>,
+    mesh: &Handle<Mesh>,
+    material: &Handle<ColorMaterial>,
+    transform: Transform,
+) -> EntityCommands<'a> {
+    children.spawn((
+        ResourceVisual {
+            base_pos: transform.translation,
+            base_scale: transform.scale,
+        },
+        Mesh2d(mesh.clone()),
+        MeshMaterial2d(material.clone()),
+        transform,
+    ))
+}
+
+fn spawn_bush_visuals(children: &mut ChildSpawnerCommands<'_>, sh: &Shared, bush: ResourceSpawn) {
+    let rotation = Quat::from_rotation_z(bush.angle);
+    for (depth, size, material) in [
+        (0.0, bush.size * 1.04, &sh.bush_outline),
+        (0.001, bush.size, &sh.bush_green),
+        (0.002, bush.size * 0.72, &sh.bush_highlight),
+    ] {
+        spawn_resource_visual(
+            children,
+            &sh.bush_canopy,
+            material,
+            Transform {
+                translation: Vec3::new(0.0, 0.0, depth),
+                rotation,
+                scale: Vec3::new(size, size, 1.0),
+            },
+        );
+    }
+
+    let berry_positions: [Vec2; MAX_BERRIES] = [
+        Vec2::new(-0.29, 0.21),
+        Vec2::new(0.035, 0.255),
+        Vec2::new(0.30, 0.025),
+        Vec2::new(0.014, -0.087),
+        Vec2::new(-0.275, -0.24),
+    ];
+    let direction = Vec2::from_angle(bush.angle);
+    for (i, position) in berry_positions.into_iter().enumerate() {
+        let center = direction.rotate(position) * bush.size;
+        for (offset, depth, radius, material) in [
+            (Vec2::ZERO, 0.007, 0.129, &sh.berry),
+            (Vec2::new(-0.025, 0.035), 0.008, 0.035, &sh.berry_glint),
+        ] {
+            spawn_resource_visual(
+                children,
+                &sh.circle,
+                material,
+                Transform::from_translation((center + offset * bush.size).extend(depth))
+                    .with_scale(Vec3::splat(radius * bush.size)),
+            )
+            .insert((BushBerry(i), Visibility::Inherited));
         }
     }
 }
 
-fn spawn_resource(
-    commands: &mut Commands,
-    sh: &Shared,
-    rng: &mut Rng,
-    kind: ResourceKind,
-    pos: Vec2,
-) {
-    let (vr, cr) = match kind {
-        ResourceKind::Tree => {
-            let side = rng.range(86.0, 116.0);
-            (side, side * 0.45)
-        }
-        ResourceKind::Rock => {
-            let r = rng.range(30.0, 40.0);
-            (r, r * 0.95)
-        }
-    };
-    let root_z = 10.0 - pos.y * 0.001;
-    let rot = if kind == ResourceKind::Rock {
-        Quat::from_rotation_z(rng.range(0.0, PI))
-    } else {
-        Quat::IDENTITY
-    };
-
-    commands
-        .spawn((
-            Resource { kind },
-            Collider { radius: cr },
-            Feedback {
-                shake: 0.0,
-                pulse: 0.0,
-            },
-            Transform::from_xyz(pos.x, pos.y, root_z),
-            Visibility::default(),
-        ))
-        .with_children(|p| {
-            let sp = Vec3::new(0.0, -vr * 0.28, 0.5 - root_z);
-            let ss = Vec3::new(vr * 0.62, vr * 0.26, 1.0);
-            p.spawn((
-                ResourceVisual {
-                    base_pos: sp,
-                    base_scale: ss,
-                },
-                Mesh2d(sh.circle.clone()),
-                MeshMaterial2d(sh.shadow.clone()),
+fn spawn_tree_visuals(children: &mut ChildSpawnerCommands<'_>, sh: &Shared, tree: ResourceSpawn) {
+    let mut material = &sh.tree_a;
+    if let Some(reach) = tree.branch_reach {
+        material = &sh.tree_b;
+        let direction = Vec2::from_angle(tree.angle);
+        for (offset, size, material) in
+            [(-reach, 0.48, &sh.tree_a), (reach - 0.03, 0.39, &sh.tree_b)]
+        {
+            let end = direction * (offset * tree.size);
+            spawn_resource_visual(
+                children,
+                &sh.round_sq,
+                &sh.tree_wood,
                 Transform {
-                    translation: sp,
-                    scale: ss,
-                    ..default()
+                    translation: (end * 0.5).extend(-0.012),
+                    rotation: Quat::from_rotation_z(tree.angle),
+                    scale: Vec3::new(end.length() + tree.size * 0.13, tree.size * 0.14, 1.0),
                 },
-            ));
-            match kind {
-                ResourceKind::Tree => {
-                    let (op, os) = (Vec3::ZERO, Vec3::splat(vr * 1.07));
-                    p.spawn((
-                        ResourceVisual {
-                            base_pos: op,
-                            base_scale: os,
-                        },
-                        Mesh2d(sh.round_sq.clone()),
-                        MeshMaterial2d(sh.tree_outline.clone()),
-                        Transform {
-                            translation: op,
-                            scale: os,
-                            ..default()
-                        },
-                    ));
-                    let (bp, bs) = (Vec3::new(0.0, 0.0, 0.002), Vec3::splat(vr));
-                    let mat = if rng.f32() < 0.3 {
-                        sh.tree_b.clone()
-                    } else {
-                        sh.tree_a.clone()
-                    };
-                    p.spawn((
-                        ResourceVisual {
-                            base_pos: bp,
-                            base_scale: bs,
-                        },
-                        Mesh2d(sh.round_sq.clone()),
-                        MeshMaterial2d(mat),
-                        Transform {
-                            translation: bp,
-                            scale: bs,
-                            ..default()
-                        },
-                    ));
-                }
-                ResourceKind::Rock => {
-                    let (op, os) = (Vec3::ZERO, Vec3::splat(vr * 1.10));
-                    p.spawn((
-                        ResourceVisual {
-                            base_pos: op,
-                            base_scale: os,
-                        },
-                        Mesh2d(sh.stone_poly.clone()),
-                        MeshMaterial2d(sh.stone_outline.clone()),
-                        Transform {
-                            translation: op,
-                            rotation: rot,
-                            scale: os,
-                            ..default()
-                        },
-                    ));
-                    let (bp, bs) = (Vec3::new(0.0, 0.0, 0.002), Vec3::splat(vr));
-                    p.spawn((
-                        ResourceVisual {
-                            base_pos: bp,
-                            base_scale: bs,
-                        },
-                        Mesh2d(sh.stone_poly.clone()),
-                        MeshMaterial2d(sh.stone.clone()),
-                        Transform {
-                            translation: bp,
-                            rotation: rot,
-                            scale: bs,
-                            ..default()
-                        },
-                    ));
-                    let (fp, fs) = (
-                        Vec3::new(vr * 0.18, -vr * 0.18, 0.004),
-                        Vec3::splat(vr * 0.55),
-                    );
-                    p.spawn((
-                        ResourceVisual {
-                            base_pos: fp,
-                            base_scale: fs,
-                        },
-                        Mesh2d(sh.stone_poly.clone()),
-                        MeshMaterial2d(sh.stone_facet.clone()),
-                        Transform {
-                            translation: fp,
-                            rotation: rot,
-                            scale: fs,
-                            ..default()
-                        },
-                    ));
-                }
-            }
-        });
+            );
+            spawn_tree_crown(
+                children,
+                sh,
+                material,
+                end,
+                size * tree.size,
+                tree.angle,
+                -0.006,
+            );
+        }
+    }
+    spawn_tree_crown(
+        children,
+        sh,
+        material,
+        Vec2::ZERO,
+        tree.size,
+        tree.angle,
+        0.0,
+    );
+}
+
+fn spawn_tree_crown(
+    children: &mut ChildSpawnerCommands<'_>,
+    sh: &Shared,
+    canopy: &Handle<ColorMaterial>,
+    center: Vec2,
+    size: f32,
+    angle: f32,
+    depth: f32,
+) {
+    let rotation = Quat::from_rotation_z(angle);
+    let direction = Vec2::from_angle(angle);
+    for (layer, inset, width, material) in [
+        (0.0, Vec2::ZERO, size * 1.07, &sh.tree_outline),
+        (0.001, Vec2::ZERO, size, canopy),
+        (
+            0.002,
+            Vec2::new(-0.08, 0.09) * size,
+            size * 0.68,
+            &sh.tree_highlight,
+        ),
+    ] {
+        spawn_resource_visual(
+            children,
+            &sh.round_sq,
+            material,
+            Transform {
+                translation: (center + direction.rotate(inset)).extend(depth + layer),
+                rotation,
+                scale: Vec3::new(width, width * 0.89, 1.0),
+            },
+        );
+    }
+}
+
+fn spawn_rock_visuals(
+    children: &mut ChildSpawnerCommands<'_>,
+    sh: &Shared,
+    rock: ResourceSpawn,
+    root_z: f32,
+) {
+    let radius = rock.size;
+    spawn_resource_visual(
+        children,
+        &sh.circle,
+        &sh.shadow,
+        Transform {
+            translation: Vec3::new(0.0, -radius * 0.28, 0.5 - root_z),
+            scale: Vec3::new(radius * 0.62, radius * 0.26, 1.0),
+            ..default()
+        },
+    );
+    let rotation = Quat::from_rotation_z(rock.angle);
+    for (pos, scale, material) in [
+        (Vec3::ZERO, radius * 1.10, &sh.stone_outline),
+        (Vec3::new(0.0, 0.0, 0.002), radius, &sh.stone),
+        (
+            Vec3::new(radius * 0.18, -radius * 0.18, 0.004),
+            radius * 0.55,
+            &sh.stone_facet,
+        ),
+    ] {
+        spawn_resource_visual(
+            children,
+            &sh.stone_poly,
+            material,
+            Transform {
+                translation: pos,
+                rotation,
+                scale: Vec3::splat(scale),
+            },
+        );
+    }
 }
 
 /// Дрожь ресурсов — мягкая, еле заметная.
@@ -350,5 +515,116 @@ pub(crate) fn resource_feedback(
 pub(crate) fn y_sort(mut q: Query<&mut Transform, Or<(With<Player>, With<Resource>)>>) {
     for mut tf in &mut q {
         tf.translation.z = 10.0 - tf.translation.y * 0.001;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_spawns_full_bushes_and_other_resources() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .init_asset::<Mesh>()
+            .init_asset::<ColorMaterial>()
+            .init_asset::<Image>()
+            .init_asset::<bevy::text::Font>()
+            .insert_resource(Rng(crate::WORLD_SEED))
+            .add_systems(Startup, (crate::visuals::setup_shared, setup_world).chain());
+        app.update();
+        let world = app.world_mut();
+        let bush_canopy = world.resource::<Shared>().bush_canopy.id();
+        let mut counts = [0; 3];
+        for (resource, children) in world.query::<(&Resource, &Children)>().iter(world) {
+            match resource.kind {
+                ResourceKind::Tree => counts[0] += 1,
+                ResourceKind::Rock => counts[1] += 1,
+                ResourceKind::Berry => {
+                    counts[2] += 1;
+                    let mut canopy_layers = 0;
+                    let mut visible_parts = [0; MAX_BERRIES];
+                    for child in children.iter() {
+                        if world
+                            .get::<Mesh2d>(child)
+                            .is_some_and(|mesh| mesh.0.id() == bush_canopy)
+                        {
+                            canopy_layers += 1;
+                        }
+                        if let Some(berry) = world.get::<BushBerry>(child) {
+                            assert_eq!(
+                                world.get::<Visibility>(child),
+                                Some(&Visibility::Inherited)
+                            );
+                            visible_parts[berry.0] += 1;
+                        }
+                    }
+                    assert_eq!(canopy_layers, 3);
+                    assert_eq!(visible_parts, [2; MAX_BERRIES]);
+                }
+            }
+        }
+        assert_eq!(counts, [TREE_COUNT, ROCK_COUNT, BUSH_COUNT]);
+    }
+
+    #[test]
+    fn resources_form_singles_and_separate_pairs() {
+        let mut pair_types = [false; 3];
+        let mut has_bush_pair = false;
+        for seed in 1..=32 {
+            let placements = resource_placements(&mut Rng(seed));
+            for (kind, expected) in [
+                (ResourceKind::Tree, TREE_COUNT),
+                (ResourceKind::Rock, ROCK_COUNT),
+                (ResourceKind::Berry, BUSH_COUNT),
+            ] {
+                let count = placements
+                    .iter()
+                    .filter(|(resource, _)| resource.kind == kind)
+                    .count();
+                assert_eq!(count, expected);
+            }
+            assert!(placements
+                .iter()
+                .any(|(resource, _)| resource.branch_reach.is_some()));
+            assert!(placements.iter().any(|(resource, _)| {
+                resource.kind == ResourceKind::Tree && resource.branch_reach.is_none()
+            }));
+
+            let mut has_single = false;
+            let mut has_pair = false;
+            for (i, &(first, pos)) in placements.iter().enumerate() {
+                if first.kind == ResourceKind::Tree {
+                    let quarter_turns = first.angle / (PI / 2.0);
+                    assert_eq!(quarter_turns, quarter_turns.round());
+                }
+                assert!(pos.abs().max_element() + first.footprint() <= WORLD_HALF);
+                assert!(pos.length() >= 180.0 + first.footprint());
+                let mut neighbors = 0;
+                for (j, &(second, other_pos)) in placements.iter().enumerate() {
+                    if i == j {
+                        continue;
+                    }
+                    let distance = pos.distance(other_pos);
+                    assert!(distance > first.collider_radius() + second.collider_radius());
+                    if distance < first.footprint() + second.footprint() + 25.9 {
+                        neighbors += 1;
+                        if first.kind == ResourceKind::Berry || second.kind == ResourceKind::Berry {
+                            has_bush_pair = true;
+                        } else {
+                            let rock_count = usize::from(first.kind == ResourceKind::Rock)
+                                + usize::from(second.kind == ResourceKind::Rock);
+                            pair_types[rock_count] = true;
+                        }
+                    }
+                }
+                assert!(neighbors <= 1);
+                has_single |= neighbors == 0;
+                has_pair |= neighbors == 1;
+            }
+            assert!(has_single && has_pair);
+        }
+        assert_eq!(pair_types, [true; 3]);
+        assert!(has_bush_pair);
     }
 }

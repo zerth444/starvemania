@@ -17,8 +17,8 @@ const SLOT_SIZE: f32 = 64.0;
 const SLOT_GAP: f32 = 4.0;
 const SLOT_BG: Color = Color::srgba(0.13, 0.36, 0.37, 0.50);
 const SLOT_EDGE: Color = Color::srgba(0.30, 0.58, 0.60, 0.30);
-const SLOT_BG_SEL: Color = Color::srgba(0.30, 0.58, 0.74, 0.62);
-const SLOT_EDGE_SEL: Color = Color::srgba(0.72, 0.92, 1.00, 0.55);
+const SLOT_BG_SEL: Color = Color::srgba(0.19, 0.44, 0.48, 0.54);
+const SLOT_EDGE_SEL: Color = Color::srgba(0.48, 0.72, 0.75, 0.44);
 const SLOT_INDEX: Color = Color::srgba(0.82, 0.94, 0.93, 0.80);
 const SLOT_COUNT: Color = Color::srgb(1.0, 1.0, 1.0);
 
@@ -70,6 +70,7 @@ fn icon_for(hud: &Hud, kind: ResourceKind) -> Handle<Image> {
     match kind {
         ResourceKind::Tree => hud.wood.clone(),
         ResourceKind::Rock => hud.stone.clone(),
+        ResourceKind::Berry => hud.berry.clone(),
     }
 }
 
