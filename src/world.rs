@@ -1,5 +1,7 @@
 use bevy::ecs::system::EntityCommands;
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
+use std::collections::HashMap;
 use std::f32::consts::PI;
 
 use crate::berries::{BerryBush, BushBerry, MAX_BERRIES};
@@ -13,7 +15,17 @@ const ROCK_COUNT: usize = 40;
 const BUSH_COUNT: usize = 12;
 
 const COL_GRASS: Color = Color::srgb(0.17, 0.32, 0.19);
-const COL_GRASS_FRAME: Color = Color::srgb(0.12, 0.24, 0.14);
+const FOREST_CHUNK: f32 = 640.0;
+const TREES_PER_ROW: i32 = 8;
+
+#[derive(Component)]
+pub(crate) struct Ground;
+
+#[derive(Default)]
+pub(crate) struct ForestChunks {
+    view: Option<(IVec2, IVec2)>,
+    entities: HashMap<IVec2, Entity>,
+}
 
 #[derive(Component)]
 pub(crate) struct Collider {
@@ -71,17 +83,14 @@ pub(crate) fn setup_world(
     lakes: Res<Lakes>,
 ) {
     commands.spawn((
-        Mesh2d(meshes.add(Rectangle::new(
-            WORLD_HALF * 2.0 + 70.0,
-            WORLD_HALF * 2.0 + 70.0,
-        ))),
-        MeshMaterial2d(mats.add(COL_GRASS_FRAME)),
-        Transform::from_xyz(0.0, 0.0, -11.0),
-    ));
-    commands.spawn((
-        Mesh2d(meshes.add(Rectangle::new(WORLD_HALF * 2.0, WORLD_HALF * 2.0))),
+        Ground,
+        Mesh2d(meshes.add(Rectangle::new(1.0, 1.0))),
         MeshMaterial2d(mats.add(COL_GRASS)),
-        Transform::from_xyz(0.0, 0.0, -10.0),
+        Transform::from_xyz(0.0, 0.0, -10.0).with_scale(Vec3::new(
+            WORLD_HALF * 2.0,
+            WORLD_HALF * 2.0,
+            1.0,
+        )),
     ));
 
     let patch = mats.add(Color::srgba(0.12, 0.25, 0.15, 0.45));
@@ -407,6 +416,109 @@ fn spawn_bush_visuals(children: &mut ChildSpawnerCommands<'_>, sh: &Shared, bush
     }
 }
 
+pub(crate) fn extend_forest(
+    mut commands: Commands,
+    camera: Single<(&Transform, &Projection), With<Camera2d>>,
+    window: Single<&Window, With<PrimaryWindow>>,
+    mut ground: Single<&mut Transform, (With<Ground>, Without<Camera2d>)>,
+    sh: Res<Shared>,
+    mut forest: Local<ForestChunks>,
+) {
+    let (camera_transform, projection) = *camera;
+    let Projection::Orthographic(projection) = projection else {
+        return;
+    };
+    let center = camera_transform.translation.truncate();
+    let span = Vec2::new(window.width(), window.height()) * projection.scale;
+    ground.translation = center.extend(-10.0);
+    ground.scale = (span + Vec2::splat(4.0)).extend(1.0);
+
+    // A margin keeps crowns visible while their trunks are just outside the viewport.
+    let reach = span * 0.5 + Vec2::splat(160.0);
+    let chunk_at = |pos: Vec2| {
+        ((pos + Vec2::splat(WORLD_HALF)) / FOREST_CHUNK)
+            .floor()
+            .as_ivec2()
+    };
+    let min = chunk_at(center - reach);
+    let max = chunk_at(center + reach);
+    if forest.view == Some((min, max)) {
+        return;
+    }
+    forest.view = Some((min, max));
+    forest.entities.retain(|chunk, entity| {
+        let visible = chunk.cmpge(min).all() && chunk.cmple(max).all();
+        if !visible {
+            commands.entity(*entity).despawn();
+        }
+        visible
+    });
+    for y in min.y..=max.y {
+        for x in min.x..=max.x {
+            let chunk = IVec2::new(x, y);
+            let origin = chunk.as_vec2() * FOREST_CHUNK - Vec2::splat(WORLD_HALF);
+            let opposite = origin + Vec2::splat(FOREST_CHUNK);
+            if origin.min_element() >= -WORLD_HALF && opposite.max_element() <= WORLD_HALF {
+                continue;
+            }
+            forest
+                .entities
+                .entry(chunk)
+                .or_insert_with(|| spawn_forest_chunk(&mut commands, &sh, chunk, origin));
+        }
+    }
+}
+
+fn spawn_forest_chunk(commands: &mut Commands, sh: &Shared, chunk: IVec2, origin: Vec2) -> Entity {
+    let seed = (u64::from(chunk.x as u32) << 32) | u64::from(chunk.y as u32);
+    let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let spacing = FOREST_CHUNK / TREES_PER_ROW as f32;
+    commands
+        .spawn((Transform::default(), Visibility::Inherited))
+        .with_children(|trees| {
+            for y in 0..TREES_PER_ROW {
+                for x in 0..TREES_PER_ROW {
+                    let cell = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                    let pos = origin
+                        + cell * spacing
+                        + Vec2::new(rng.range(-15.0, 15.0), rng.range(-15.0, 15.0));
+                    if pos.abs().max_element() < WORLD_HALF {
+                        continue;
+                    }
+                    let canopy = if rng.f32() < 0.28 {
+                        &sh.tree_b
+                    } else {
+                        &sh.tree_a
+                    };
+                    let size = rng.range(112.0, 145.0);
+                    let mut tree = trees.spawn((
+                        Transform::from_translation(pos.extend(10.0 - pos.y * 0.001)),
+                        Visibility::Inherited,
+                    ));
+                    // The row bordering playable ground can be harvested with the usual swing.
+                    if pos.abs().max_element() < WORLD_HALF + spacing {
+                        tree.insert((
+                            Resource {
+                                kind: ResourceKind::Tree,
+                            },
+                            Collider {
+                                radius: size * 0.45,
+                            },
+                            Feedback {
+                                shake: 0.0,
+                                pulse: 0.0,
+                            },
+                        ));
+                    }
+                    tree.with_children(|crown| {
+                        spawn_tree_crown(crown, sh, canopy, Vec2::ZERO, size, 0.0, 0.0);
+                    });
+                }
+            }
+        })
+        .id()
+}
+
 fn spawn_tree_visuals(children: &mut ChildSpawnerCommands<'_>, sh: &Shared, tree: ResourceSpawn) {
     let mut material = &sh.tree_a;
     if let Some(reach) = tree.branch_reach {
@@ -559,6 +671,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn forest_extends_past_both_edges_at_a_corner_and_unloads_offscreen() {
+        let mut world = World::new();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<ColorMaterial>>();
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<Assets<bevy::text::Font>>();
+        world
+            .run_system_cached(crate::visuals::setup_shared)
+            .unwrap();
+        world.spawn((Window::default(), PrimaryWindow));
+        let ground = world.spawn((Ground, Transform::default())).id();
+        let camera = world
+            .spawn((
+                Camera2d,
+                Transform::from_xyz(-WORLD_HALF, WORLD_HALF, 0.0),
+                Projection::Orthographic(OrthographicProjection {
+                    scale: crate::camera::ZOOM_MAX,
+                    ..OrthographicProjection::default_2d()
+                }),
+            ))
+            .id();
+        world.run_system_cached(extend_forest).unwrap();
+        let mut crowns = world.query::<(&ResourceVisual, &ChildOf)>();
+        let mut west = false;
+        let mut north = false;
+        for (_, parent) in crowns.iter(&world) {
+            let pos = world.get::<Transform>(parent.parent()).unwrap().translation;
+            west |= pos.x <= -WORLD_HALF;
+            north |= pos.y >= WORLD_HALF;
+            assert!(pos.truncate().abs().max_element() >= WORLD_HALF);
+        }
+        assert!(west && north);
+        assert!(world.get::<Transform>(ground).unwrap().scale.x > 1900.0);
+        let harvestable = world
+            .query::<(&Resource, &Collider, &Feedback, &Transform)>()
+            .iter(&world)
+            .filter(|(resource, _, _, _)| resource.kind == ResourceKind::Tree)
+            .map(|(_, _, _, transform)| transform.translation)
+            .collect::<Vec<_>>();
+        assert!(harvestable.iter().any(|pos| pos.x < -WORLD_HALF));
+        assert!(harvestable.iter().any(|pos| pos.y > WORLD_HALF));
+
+        world.get_mut::<Transform>(camera).unwrap().translation = Vec3::ZERO;
+        world.run_system_cached(extend_forest).unwrap();
+        assert_eq!(crowns.iter(&world).count(), 0);
+    }
+
+    #[test]
     fn startup_spawns_full_bushes_and_other_resources() {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
@@ -606,7 +766,8 @@ mod tests {
 
     #[test]
     fn some_lakes_have_shore_resources_and_some_do_not() {
-        let lakes = crate::lakes::generate_lakes(&mut Rng(crate::WORLD_SEED ^ 0x1A4E_5EED_C0FF_EE01));
+        let lakes =
+            crate::lakes::generate_lakes(&mut Rng(crate::WORLD_SEED ^ 0x1A4E_5EED_C0FF_EE01));
         assert!(lakes.len() >= 2, "озёр слишком мало: {}", lakes.len());
         for lake in &lakes {
             assert!(!lake.contains(Vec2::ZERO));
@@ -630,7 +791,10 @@ mod tests {
                     .any(|(r, p)| l.touches_circle(*p, r.footprint() + 25.0))
             })
             .count();
-        assert!(with_neighbor >= 1, "нет ни одного озера с ресурсом у берега");
+        assert!(
+            with_neighbor >= 1,
+            "нет ни одного озера с ресурсом у берега"
+        );
     }
 
     #[test]

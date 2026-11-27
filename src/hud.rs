@@ -15,6 +15,9 @@ const NOTICE_OUT: f32 = 0.45; // исчезновение, сек
 
 const SLOT_SIZE: f32 = 64.0;
 const SLOT_GAP: f32 = 4.0;
+pub(crate) const HOTBAR_WIDTH: f32 =
+    HOTBAR_SLOTS as f32 * SLOT_SIZE + (HOTBAR_SLOTS as f32 - 1.0) * SLOT_GAP;
+pub(crate) const HOTBAR_TOP: f32 = SLOT_SIZE + 8.0;
 const SLOT_BG: Color = Color::srgba(0.13, 0.36, 0.37, 0.50);
 const SLOT_EDGE: Color = Color::srgba(0.30, 0.58, 0.60, 0.30);
 const SLOT_BG_SEL: Color = Color::srgba(0.19, 0.44, 0.48, 0.54);
@@ -369,8 +372,7 @@ pub(crate) fn cursor_over_hotbar(window: &Window) -> bool {
     let Some(c) = window.cursor_position() else {
         return false;
     };
-    let total_w = HOTBAR_SLOTS as f32 * SLOT_SIZE + (HOTBAR_SLOTS as f32 - 1.0) * SLOT_GAP;
-    let half = total_w * 0.5 + 6.0;
+    let half = HOTBAR_WIDTH * 0.5 + 6.0;
     let mid = window.width() * 0.5;
     c.y > window.height() - (SLOT_SIZE + 16.0) && c.x > mid - half && c.x < mid + half
 }

@@ -122,12 +122,12 @@ pub(crate) fn triangle_fan_mesh(positions: Vec<[f32; 3]>) -> Mesh {
 
 // --------------------- Процедурные иконки для HUD ----------------------------
 
-struct Canvas {
+pub(crate) struct Canvas {
     n: usize,
     px: Vec<[f32; 4]>,
 }
 
-fn rgb(hex: u32, a: f32) -> [f32; 4] {
+pub(crate) fn rgb(hex: u32, a: f32) -> [f32; 4] {
     [
         ((hex >> 16) & 255) as f32 / 255.0,
         ((hex >> 8) & 255) as f32 / 255.0,
@@ -137,7 +137,7 @@ fn rgb(hex: u32, a: f32) -> [f32; 4] {
 }
 
 impl Canvas {
-    fn new(n: usize) -> Self {
+    pub(crate) fn new(n: usize) -> Self {
         Self {
             n,
             px: vec![[0.0; 4]; n * n],
@@ -145,7 +145,7 @@ impl Canvas {
     }
 
     /// Закрашивает всё, где sdf(p) < 0, со сглаживанием краёв.
-    fn paint(&mut self, col: [f32; 4], sdf: impl Fn(Vec2) -> f32) {
+    pub(crate) fn paint(&mut self, col: [f32; 4], sdf: impl Fn(Vec2) -> f32) {
         for y in 0..self.n {
             for x in 0..self.n {
                 let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
@@ -163,7 +163,7 @@ impl Canvas {
         }
     }
 
-    fn into_image(self) -> Image {
+    pub(crate) fn into_image(self) -> Image {
         let mut data = Vec::with_capacity(self.n * self.n * 4);
         for p in &self.px {
             for c in 0..4 {
@@ -195,7 +195,7 @@ fn sd_capsule(p: Vec2, a: Vec2, b: Vec2, r: f32) -> f32 {
     (pa - ba * h).length() - r
 }
 
-fn sd_poly(p: Vec2, c: Vec2, n: usize, radius: f32, rot: f32) -> f32 {
+pub(crate) fn sd_poly(p: Vec2, c: Vec2, n: usize, radius: f32, rot: f32) -> f32 {
     let apothem = radius * (PI / n as f32).cos();
     let mut d = f32::MIN;
     for i in 0..n {

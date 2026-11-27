@@ -8,6 +8,7 @@ mod hud;
 mod inventory;
 mod lakes;
 mod menu;
+mod minimap;
 mod player;
 mod save;
 mod settings;
@@ -26,6 +27,7 @@ use hud::{
 use inventory::Inventory;
 use lakes::{setup_lakes, update_splashes, water_trail};
 use menu::{spawn_main_menu, spawn_menu, toggle_menu};
+use minimap::{setup_minimap, update_minimap};
 use settings::{
     apply_window_settings, limit_frame_rate, refresh_setting_labels, refresh_sliders,
     save_settings_on_exit, setup_overlay, spawn_settings_menu, update_overlay, FrameLimiter, FrameStats, Settings, SettingsReturn,
@@ -35,7 +37,7 @@ use player::{
     setup_player,
 };
 use visuals::setup_shared;
-use world::{resource_feedback, setup_world, y_sort, Rng};
+use world::{extend_forest, resource_feedback, setup_world, y_sort, Rng};
 
 const WORLD_SEED: u64 = 0x5A9E_7C31_0B26_2026;
 
@@ -80,6 +82,7 @@ fn main() {
                 setup_player,
                 setup_camera,
                 setup_ui,
+                setup_minimap,
                 setup_overlay,
             )
                 .chain(),
@@ -106,6 +109,8 @@ fn main() {
                 .chain()
                 .run_if(in_state(GameState::Playing)),
         )
+        .add_systems(PostUpdate, update_minimap.before(bevy::ui::UiSystems::Layout))
+        .add_systems(PostUpdate, extend_forest.before(bevy::transform::TransformSystems::Propagate))
         .add_systems(
             Update,
             (toggle_menu, drag_ghost, update_overlay, apply_window_settings),
