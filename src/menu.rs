@@ -7,6 +7,7 @@ use bevy::ui_widgets::{Activate, Button as UiButton};
 use crate::inventory::Inventory;
 use crate::player::{Player, PLAYER_R};
 use crate::save::{load_game, save_game};
+use crate::settings::SettingsReturn;
 use crate::visuals::HUD_FONT;
 use crate::world::WORLD_HALF;
 use crate::GameState;
@@ -20,6 +21,7 @@ struct MenuStatus;
 pub(crate) fn toggle_menu(
     keys: Res<ButtonInput<KeyCode>>,
     state: Res<State<GameState>>,
+    back: Res<SettingsReturn>,
     mut next: ResMut<NextState<GameState>>,
 ) {
     if keys.just_pressed(KeyCode::Escape) {
@@ -27,6 +29,8 @@ pub(crate) fn toggle_menu(
             GameState::Playing => GameState::Menu,
             GameState::Menu => GameState::Playing,
             GameState::MainMenu => GameState::MainMenu,
+            // Esc на экране настроек — назад туда, откуда пришли (главное меню или пауза)
+            GameState::Settings => back.0,
         });
     }
 }
@@ -66,6 +70,7 @@ pub(crate) fn spawn_menu(mut commands: Commands, mut fonts: ResMut<Assets<Font>>
             menu_button(p, "Resume", &font, on_resume);
             menu_button(p, "Save game", &font, on_save);
             menu_button(p, "Load game", &font, on_load);
+            menu_button(p, "Settings", &font, on_settings_from_pause);
             menu_button(p, "Main menu", &font, on_to_main_menu);
             menu_button(p, "Quit", &font, on_quit);
 
@@ -118,6 +123,7 @@ pub(crate) fn spawn_main_menu(mut commands: Commands, mut fonts: ResMut<Assets<F
             ));
             menu_button(p, "Play", &font, on_resume);
             menu_button(p, "Load game", &font, on_main_load);
+            menu_button(p, "Settings", &font, on_settings);
             menu_button(p, "Quit", &font, on_quit);
             p.spawn((
                 Text::new(""),
@@ -177,6 +183,24 @@ fn menu_button<M>(
 
 fn on_resume(_: On<Activate>, mut next: ResMut<NextState<GameState>>) {
     next.set(GameState::Playing);
+}
+
+fn on_settings(
+    _: On<Activate>,
+    mut back: ResMut<SettingsReturn>,
+    mut next: ResMut<NextState<GameState>>,
+) {
+    back.0 = GameState::MainMenu;
+    next.set(GameState::Settings);
+}
+
+fn on_settings_from_pause(
+    _: On<Activate>,
+    mut back: ResMut<SettingsReturn>,
+    mut next: ResMut<NextState<GameState>>,
+) {
+    back.0 = GameState::Menu;
+    next.set(GameState::Settings);
 }
 
 fn on_to_main_menu(_: On<Activate>, mut next: ResMut<NextState<GameState>>) {

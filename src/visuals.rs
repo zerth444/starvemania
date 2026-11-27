@@ -105,7 +105,7 @@ fn bush_canopy_mesh() -> Mesh {
     triangle_fan_mesh(positions)
 }
 
-fn triangle_fan_mesh(positions: Vec<[f32; 3]>) -> Mesh {
+pub(crate) fn triangle_fan_mesh(positions: Vec<[f32; 3]>) -> Mesh {
     let n = positions.len() as u32;
     let mut indices = Vec::with_capacity((n as usize - 1) * 3);
     for i in 1..n - 1 {

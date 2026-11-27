@@ -3,6 +3,7 @@ use bevy::prelude::*;
 use std::f32::consts::PI;
 
 use crate::berries::{BerryBush, BushBerry, MAX_BERRIES};
+use crate::lakes::{Lake, Lakes};
 use crate::{player::Player, visuals::Shared};
 
 pub(crate) const WORLD_HALF: f32 = 1600.0;
@@ -45,7 +46,7 @@ pub(crate) struct ResourceVisual {
 pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next_u64(&mut self) -> u64 {
+    pub(crate) fn next_u64(&mut self) -> u64 {
         let mut x = self.0;
         x ^= x >> 12;
         x ^= x << 25;
@@ -53,10 +54,10 @@ impl Rng {
         self.0 = x;
         x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
-    fn f32(&mut self) -> f32 {
+    pub(crate) fn f32(&mut self) -> f32 {
         (self.next_u64() >> 40) as f32 / ((1u64 << 24) as f32)
     }
-    fn range(&mut self, a: f32, b: f32) -> f32 {
+    pub(crate) fn range(&mut self, a: f32, b: f32) -> f32 {
         a + (b - a) * self.f32()
     }
 }
@@ -67,6 +68,7 @@ pub(crate) fn setup_world(
     mut mats: ResMut<Assets<ColorMaterial>>,
     sh: Res<Shared>,
     mut rng: ResMut<Rng>,
+    lakes: Res<Lakes>,
 ) {
     commands.spawn((
         Mesh2d(meshes.add(Rectangle::new(
@@ -148,7 +150,7 @@ pub(crate) fn setup_world(
         ));
     }
 
-    for (resource, pos) in resource_placements(&mut rng) {
+    for (resource, pos) in resource_placements(&mut rng, &lakes.0) {
         spawn_resource(&mut commands, &sh, resource, pos);
     }
 }
@@ -215,7 +217,7 @@ fn pair_distance(first: ResourceSpawn, second: ResourceSpawn) -> f32 {
     collision_clearance.max(visual_clearance)
 }
 
-fn resource_placements(rng: &mut Rng) -> Vec<(ResourceSpawn, Vec2)> {
+fn resource_placements(rng: &mut Rng, lakes: &[Lake]) -> Vec<(ResourceSpawn, Vec2)> {
     const GROUP_GAP: f32 = 26.0;
     const SPAWN_CLEARANCE: f32 = 180.0;
 
@@ -234,6 +236,40 @@ fn resource_placements(rng: &mut Rng) -> Vec<(ResourceSpawn, Vec2)> {
     }
 
     let resource_count = kinds.len();
+    let mut placed: Vec<(ResourceSpawn, Vec2)> = Vec::with_capacity(resource_count);
+
+    // Ресурсы «у берега»: у части озёр (shore_slots > 0) ставим 1-2 ресурса прямо у кромки пляжа.
+    // Они берутся из общей очереди, поэтому общее количество каждого вида не меняется.
+    for lake in lakes {
+        for _ in 0..lake.shore_slots {
+            let Some(kind) = kinds.pop() else {
+                break;
+            };
+            let spawn = ResourceSpawn::sample(kind, rng);
+            let footprint = spawn.footprint();
+            let mut done = false;
+            for _ in 0..200 {
+                let pos = lake.shore_spot(rng.range(0.0, 2.0 * PI), footprint * 0.8);
+                if pos.abs().max_element() + footprint <= WORLD_HALF
+                    && pos.length() >= SPAWN_CLEARANCE + footprint
+                    // ресурс может касаться пляжа, но не стоит в воде и не залезает на другие озёра
+                    && !lakes.iter().any(|l| l.touches_circle(pos, footprint * 0.45))
+                    && placed.iter().all(|&(other, other_pos)| {
+                        let min_distance = footprint + other.footprint() + GROUP_GAP;
+                        pos.distance_squared(other_pos) >= min_distance * min_distance
+                    })
+                {
+                    placed.push((spawn, pos));
+                    done = true;
+                    break;
+                }
+            }
+            if !done {
+                kinds.push(kind); // не вышло — вернём в общую очередь
+            }
+        }
+    }
+
     let mut groups = Vec::new();
     while let Some(kind) = kinds.pop() {
         let first = ResourceSpawn::sample(kind, rng);
@@ -251,7 +287,6 @@ fn resource_placements(rng: &mut Rng) -> Vec<(ResourceSpawn, Vec2)> {
     };
     groups.sort_by(|a, b| group_size(b).total_cmp(&group_size(a)));
 
-    let mut placed: Vec<(ResourceSpawn, Vec2)> = Vec::with_capacity(resource_count);
     for (first, second) in groups {
         let half_distance = second.map_or(0.0, |second| pair_distance(first, second) * 0.5);
         for _ in 0..500 {
@@ -270,6 +305,7 @@ fn resource_placements(rng: &mut Rng) -> Vec<(ResourceSpawn, Vec2)> {
                 let footprint = resource.footprint();
                 pos.abs().max_element() + footprint <= WORLD_HALF
                     && pos.length() >= SPAWN_CLEARANCE + footprint
+                    && !lakes.iter().any(|l| l.touches_circle(pos, footprint))
                     && placed.iter().all(|&(other, other_pos)| {
                         let min_distance = footprint + other.footprint() + GROUP_GAP;
                         pos.distance_squared(other_pos) >= min_distance * min_distance
@@ -531,6 +567,7 @@ mod tests {
             .init_asset::<Image>()
             .init_asset::<bevy::text::Font>()
             .insert_resource(Rng(crate::WORLD_SEED))
+            .init_resource::<Lakes>()
             .add_systems(Startup, (crate::visuals::setup_shared, setup_world).chain());
         app.update();
         let world = app.world_mut();
@@ -568,11 +605,61 @@ mod tests {
     }
 
     #[test]
+    fn some_lakes_have_shore_resources_and_some_do_not() {
+        let lakes = crate::lakes::generate_lakes(&mut Rng(crate::WORLD_SEED ^ 0x1A4E_5EED_C0FF_EE01));
+        assert!(lakes.len() >= 2, "озёр слишком мало: {}", lakes.len());
+        for lake in &lakes {
+            assert!(!lake.contains(Vec2::ZERO));
+            assert!(lake.contains(lake.center));
+        }
+        let placements = resource_placements(&mut Rng(crate::WORLD_SEED), &lakes);
+        assert_eq!(placements.len(), TREE_COUNT + ROCK_COUNT + BUSH_COUNT);
+        for (resource, pos) in &placements {
+            // никто не стоит в воде
+            for lake in &lakes {
+                assert!(!lake.contains(*pos));
+                assert!(!lake.touches_circle(*pos, resource.footprint() * 0.40));
+            }
+        }
+        // озёра, у кромки которых стоит ресурс, и озёра без соседей
+        let with_neighbor = lakes
+            .iter()
+            .filter(|l| {
+                placements
+                    .iter()
+                    .any(|(r, p)| l.touches_circle(*p, r.footprint() + 25.0))
+            })
+            .count();
+        assert!(with_neighbor >= 1, "нет ни одного озера с ресурсом у берега");
+    }
+
+    #[test]
+    fn about_two_thirds_of_lakes_get_shore_resources() {
+        let (mut with, mut total) = (0, 0);
+        for seed in 1..=60u64 {
+            let lakes = crate::lakes::generate_lakes(&mut Rng(seed * 7919));
+            let placements = resource_placements(&mut Rng(seed), &lakes);
+            for lake in &lakes {
+                total += 1;
+                if placements
+                    .iter()
+                    .any(|(r, p)| lake.touches_circle(*p, r.footprint() + 25.0))
+                {
+                    with += 1;
+                }
+            }
+        }
+        let share = with as f32 / total as f32;
+        println!("озёр с ресурсами у берега: {with}/{total} = {share:.2}");
+        assert!((0.5..=0.9).contains(&share), "доля {share}");
+    }
+
+    #[test]
     fn resources_form_singles_and_separate_pairs() {
         let mut pair_types = [false; 3];
         let mut has_bush_pair = false;
         for seed in 1..=32 {
-            let placements = resource_placements(&mut Rng(seed));
+            let placements = resource_placements(&mut Rng(seed), &[]);
             for (kind, expected) in [
                 (ResourceKind::Tree, TREE_COUNT),
                 (ResourceKind::Rock, ROCK_COUNT),

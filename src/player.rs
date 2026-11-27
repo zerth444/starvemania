@@ -4,6 +4,7 @@ use std::f32::consts::PI;
 use crate::berries::BerryBush;
 use crate::hud::{cursor_over_hotbar, DragState, Notice};
 use crate::inventory::Inventory;
+use crate::lakes::{Lakes, WATER_SPEED_MUL};
 use crate::visuals::Shared;
 use crate::world::{Collider, Feedback, Resource, ResourceKind, WORLD_HALF};
 
@@ -151,7 +152,15 @@ pub(crate) fn move_player(
     keys: Res<ButtonInput<KeyCode>>,
     mut player: Single<&mut Transform, With<Player>>,
     colliders: Query<(&Transform, &Collider), Without<Player>>,
+    lakes: Res<Lakes>,
+    mut wade: Local<f32>,
 ) {
+    // «глубина вхождения» в воду плавно растёт/спадает, чтобы скорость менялась мягко
+    let in_water = lakes.contains(player.translation.truncate());
+    let target = if in_water { 1.0 } else { 0.0 };
+    *wade += (target - *wade) * (1.0 - (-10.0 * time.delta_secs()).exp());
+    let speed = PLAYER_SPEED * (1.0 - (1.0 - WATER_SPEED_MUL) * *wade);
+
     let mut dir = Vec2::ZERO;
     if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
         dir.y += 1.0;
@@ -167,7 +176,7 @@ pub(crate) fn move_player(
     }
 
     let mut pos =
-        player.translation.truncate() + dir.normalize_or_zero() * PLAYER_SPEED * time.delta_secs();
+        player.translation.truncate() + dir.normalize_or_zero() * speed * time.delta_secs();
     let lim = WORLD_HALF - PLAYER_R - 8.0;
     pos = pos.clamp(Vec2::splat(-lim), Vec2::splat(lim));
 

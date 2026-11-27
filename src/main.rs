@@ -6,9 +6,11 @@ mod berries;
 mod camera;
 mod hud;
 mod inventory;
+mod lakes;
 mod menu;
 mod player;
 mod save;
+mod settings;
 mod visuals;
 mod world;
 
@@ -22,7 +24,12 @@ use hud::{
     DragState, Notice, SelectedSlot,
 };
 use inventory::Inventory;
+use lakes::{setup_lakes, update_splashes, water_trail};
 use menu::{spawn_main_menu, spawn_menu, toggle_menu};
+use settings::{
+    apply_window_settings, limit_frame_rate, refresh_setting_labels, refresh_sliders,
+    save_settings_on_exit, setup_overlay, spawn_settings_menu, update_overlay, FrameLimiter, FrameStats, Settings, SettingsReturn,
+};
 use player::{
     advance_swing, aim_player, animate_hands, attack_input, move_player, player_shadow_follow,
     setup_player,
@@ -38,9 +45,11 @@ enum GameState {
     MainMenu,
     Playing,
     Menu,
+    Settings,
 }
 
 fn main() {
+    let settings = Settings::load();
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
@@ -55,17 +64,23 @@ fn main() {
         .init_resource::<Inventory>()
         .init_resource::<SelectedSlot>()
         .init_resource::<DragState>()
-        .insert_resource(CameraZoom(1.0))
+        .insert_resource(CameraZoom(settings.camera_distance))
+        .insert_resource(settings)
+        .init_resource::<SettingsReturn>()
+        .init_resource::<FrameStats>()
+        .init_resource::<FrameLimiter>()
         .init_resource::<Notice>()
         .init_state::<GameState>()
         .add_systems(
             Startup,
             (
                 setup_shared,
+                setup_lakes,
                 setup_world,
                 setup_player,
                 setup_camera,
                 setup_ui,
+                setup_overlay,
             )
                 .chain(),
         )
@@ -91,8 +106,26 @@ fn main() {
                 .chain()
                 .run_if(in_state(GameState::Playing)),
         )
-        .add_systems(Update, (toggle_menu, drag_ghost))
+        .add_systems(
+            Update,
+            (toggle_menu, drag_ghost, update_overlay, apply_window_settings),
+        )
+        .add_systems(
+            Update,
+            (refresh_setting_labels, refresh_sliders)
+                .run_if(in_state(GameState::Settings))
+                .run_if(resource_changed::<Settings>),
+        )
+        .add_systems(
+            Update,
+            (water_trail, update_splashes)
+                .chain()
+                .run_if(in_state(GameState::Playing)),
+        )
+        .add_systems(Last, limit_frame_rate)
         .add_systems(OnEnter(GameState::MainMenu), (spawn_main_menu, reset_drag))
         .add_systems(OnEnter(GameState::Menu), (spawn_menu, reset_drag))
+        .add_systems(OnEnter(GameState::Settings), spawn_settings_menu)
+        .add_systems(OnExit(GameState::Settings), save_settings_on_exit)
         .run();
 }
