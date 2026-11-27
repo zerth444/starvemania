@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 
 use crate::inventory::{Inventory, Stack, HOTBAR_SLOTS};
+use crate::survival::{Stats, MAX_STAT};
 use crate::world::ResourceKind;
 
 const SAVE_FILE: &str = "starvemania_save.txt";
@@ -22,12 +23,15 @@ fn kind_from(name: &str) -> Option<ResourceKind> {
     }
 }
 
-pub(crate) fn save_game(inv: &Inventory, pos: Vec2) -> std::io::Result<()> {
-    std::fs::write(SAVE_FILE, format_save(inv, pos))
+pub(crate) fn save_game(inv: &Inventory, pos: Vec2, stats: &Stats) -> std::io::Result<()> {
+    std::fs::write(SAVE_FILE, format_save(inv, pos, stats))
 }
 
-fn format_save(inv: &Inventory, pos: Vec2) -> String {
-    let mut out = format!("x={:.1}\ny={:.1}\n", pos.x, pos.y);
+fn format_save(inv: &Inventory, pos: Vec2, stats: &Stats) -> String {
+    let mut out = format!(
+        "x={:.1}\ny={:.1}\nhealth={:.1}\nhunger={:.1}\ncold={:.1}\nthirst={:.1}\n",
+        pos.x, pos.y, stats.health, stats.hunger, stats.cold, stats.thirst
+    );
     for (i, slot) in inv.slots.iter().enumerate() {
         if let Some(st) = slot {
             out.push_str(&format!("slot{}={}:{}\n", i, kind_name(st.kind), st.n));
@@ -36,13 +40,14 @@ fn format_save(inv: &Inventory, pos: Vec2) -> String {
     out
 }
 
-pub(crate) fn load_game() -> Option<(Inventory, Vec2)> {
+pub(crate) fn load_game() -> Option<(Inventory, Vec2, Stats)> {
     let text = std::fs::read_to_string(SAVE_FILE).ok()?;
     parse_save(&text)
 }
 
-fn parse_save(text: &str) -> Option<(Inventory, Vec2)> {
+fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats)> {
     let mut inv = Inventory::default();
+    let mut stats = Stats::default();
     let (mut x, mut y) = (0.0f32, 0.0f32);
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else {
@@ -52,6 +57,10 @@ fn parse_save(text: &str) -> Option<(Inventory, Vec2)> {
         match k {
             "x" => x = v.parse().ok()?,
             "y" => y = v.parse().ok()?,
+            "health" => stats.health = v.parse().ok()?,
+            "hunger" => stats.hunger = v.parse().ok()?,
+            "cold" => stats.cold = v.parse().ok()?,
+            "thirst" => stats.thirst = v.parse().ok()?,
             // старый формат сохранений
             "wood" => {
                 let n: u32 = v.parse().ok()?;
@@ -77,7 +86,11 @@ fn parse_save(text: &str) -> Option<(Inventory, Vec2)> {
             _ => {}
         }
     }
-    Some((inv, Vec2::new(x, y)))
+    stats.health = stats.health.clamp(0.0, MAX_STAT);
+    stats.hunger = stats.hunger.clamp(0.0, MAX_STAT);
+    stats.cold = stats.cold.clamp(0.0, MAX_STAT);
+    stats.thirst = stats.thirst.clamp(0.0, MAX_STAT);
+    Some((inv, Vec2::new(x, y), stats))
 }
 
 #[cfg(test)]
@@ -90,14 +103,22 @@ mod tests {
         assert!(inventory.add(ResourceKind::Berry, 5));
         inventory.move_slot(0, 3);
         let position = Vec2::new(12.0, -3.5);
-        let saved = format_save(&inventory, position);
+        let stats = Stats {
+            health: 73.0,
+            hunger: 42.0,
+            cold: 88.0,
+            thirst: 61.0,
+        };
+        let saved = format_save(&inventory, position, &stats);
         assert!(saved.contains("slot3=berry:5"));
-        let (loaded, loaded_position) = parse_save(&saved).unwrap();
+        let (loaded, loaded_position, loaded_stats) = parse_save(&saved).unwrap();
         assert!(loaded.slots == inventory.slots);
         assert_eq!(loaded_position, position);
+        assert_eq!(loaded_stats, stats);
 
-        let (legacy, _) = parse_save("x=0\ny=0\nwood=2\nstone=1\n").unwrap();
+        let (legacy, _, legacy_stats) = parse_save("x=0\ny=0\nwood=2\nstone=1\n").unwrap();
         assert!(legacy.slots[0].unwrap().kind == ResourceKind::Tree);
         assert!(legacy.slots[1].unwrap().kind == ResourceKind::Rock);
+        assert_eq!(legacy_stats, Stats::default());
     }
 }

@@ -12,6 +12,7 @@ mod minimap;
 mod player;
 mod save;
 mod settings;
+mod survival;
 mod visuals;
 mod world;
 
@@ -21,21 +22,23 @@ use bevy::window::WindowResolution;
 use berries::update_berry_bushes;
 use camera::{camera_follow, camera_zoom, setup_camera, CameraZoom};
 use hud::{
-    drag_ghost, reset_drag, select_slot, setup_ui, update_notice, update_slot_highlight, update_ui,
-    DragState, Notice, SelectedSlot,
+    drag_ghost, reset_drag, select_slot, setup_ui, update_notice, update_slot_highlight,
+    update_stat_bars, update_ui, DragState, Notice, SelectedSlot,
 };
 use inventory::Inventory;
 use lakes::{setup_lakes, update_splashes, water_trail};
 use menu::{spawn_main_menu, spawn_menu, toggle_menu};
 use minimap::{setup_minimap, update_minimap};
-use settings::{
-    apply_window_settings, limit_frame_rate, refresh_setting_labels, refresh_sliders,
-    save_settings_on_exit, setup_overlay, spawn_settings_menu, update_overlay, FrameLimiter, FrameStats, Settings, SettingsReturn,
-};
 use player::{
     advance_swing, aim_player, animate_hands, attack_input, move_player, player_shadow_follow,
     setup_player,
 };
+use settings::{
+    apply_window_settings, limit_frame_rate, refresh_setting_labels, refresh_sliders,
+    save_settings_on_exit, setup_overlay, spawn_settings_menu, update_overlay, FrameLimiter,
+    FrameStats, Settings, SettingsReturn,
+};
+use survival::{update_survival, Stats};
 use visuals::setup_shared;
 use world::{extend_forest, resource_feedback, setup_world, y_sort, Rng};
 
@@ -64,6 +67,7 @@ fn main() {
         .insert_resource(ClearColor(Color::srgb(0.08, 0.14, 0.09)))
         .insert_resource(Rng(WORLD_SEED))
         .init_resource::<Inventory>()
+        .init_resource::<Stats>()
         .init_resource::<SelectedSlot>()
         .init_resource::<DragState>()
         .insert_resource(CameraZoom(settings.camera_distance))
@@ -92,6 +96,7 @@ fn main() {
             (
                 aim_player,
                 move_player,
+                update_survival,
                 attack_input,
                 advance_swing,
                 update_berry_bushes,
@@ -103,17 +108,29 @@ fn main() {
                 camera_zoom,
                 update_notice,
                 update_ui,
+                update_stat_bars,
                 select_slot,
                 update_slot_highlight,
             )
                 .chain()
                 .run_if(in_state(GameState::Playing)),
         )
-        .add_systems(PostUpdate, update_minimap.before(bevy::ui::UiSystems::Layout))
-        .add_systems(PostUpdate, extend_forest.before(bevy::transform::TransformSystems::Propagate))
+        .add_systems(
+            PostUpdate,
+            update_minimap.before(bevy::ui::UiSystems::Layout),
+        )
+        .add_systems(
+            PostUpdate,
+            extend_forest.before(bevy::transform::TransformSystems::Propagate),
+        )
         .add_systems(
             Update,
-            (toggle_menu, drag_ghost, update_overlay, apply_window_settings),
+            (
+                toggle_menu,
+                drag_ghost,
+                update_overlay,
+                apply_window_settings,
+            ),
         )
         .add_systems(
             Update,

@@ -330,7 +330,14 @@ pub(crate) fn spawn_settings_menu(
 
             let s = &*settings;
             setting_button(p, SettingLabel::Fps, s, &font, 360.0, on_toggle_fps);
-            setting_button(p, SettingLabel::FrameMs, s, &font, 360.0, on_toggle_frame_ms);
+            setting_button(
+                p,
+                SettingLabel::FrameMs,
+                s,
+                &font,
+                360.0,
+                on_toggle_frame_ms,
+            );
             setting_button(p, SettingLabel::Coords, s, &font, 360.0, on_toggle_coords);
             slider_group(p, SettingLabel::Cap, SliderKind::Cap, s, &font);
             setting_button(p, SettingLabel::Vsync, s, &font, 360.0, on_toggle_vsync);
@@ -462,7 +469,11 @@ fn on_toggle_fixed(_: On<Activate>, mut s: ResMut<Settings>) {
 
 fn on_cap_slider(change: On<ValueChange<f32>>, mut s: ResMut<Settings>) {
     let v = change.value.round();
-    s.fps_cap = if v >= CAP_MAX { 0 } else { v.max(CAP_MIN) as u32 };
+    s.fps_cap = if v >= CAP_MAX {
+        0
+    } else {
+        v.max(CAP_MIN) as u32
+    };
 }
 
 fn on_dist_slider(
@@ -480,11 +491,7 @@ pub(crate) fn save_settings_on_exit(settings: Res<Settings>) {
     settings.save();
 }
 
-fn on_back(
-    _: On<Activate>,
-    back: Res<SettingsReturn>,
-    mut next: ResMut<NextState<GameState>>,
-) {
+fn on_back(_: On<Activate>, back: Res<SettingsReturn>, mut next: ResMut<NextState<GameState>>) {
     next.set(back.0);
 }
 

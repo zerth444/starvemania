@@ -1,14 +1,21 @@
 use bevy::input::mouse::MouseWheel;
-use bevy::picking::events::{PointerDragDrop, PointerDragEnd, PointerDragStart, PointerPress};
+use bevy::picking::events::{
+    PointerClick, PointerDragDrop, PointerDragEnd, PointerDragStart, PointerPress,
+};
+use bevy::picking::pointer::PointerButton;
 use bevy::picking::Pickable;
 use bevy::prelude::*;
 use bevy::text::{Font, FontSize, FontSource};
 
 use crate::inventory::{Inventory, HOTBAR_SLOTS};
-use crate::visuals::Hud;
+use crate::survival::{StatKind, Stats};
+use crate::visuals::{
+    Hud, StatArt, STAT_BAR_H, STAT_BAR_W, STAT_FILL_H, STAT_FILL_LEFT, STAT_FILL_TOP,
+    STAT_ICON_SIZE, STAT_TRACK_LEFT,
+};
 use crate::world::ResourceKind;
+use crate::GameState;
 
-const NOTICE_BOTTOM: f32 = 92.0; // высота уведомления над низом экрана
 const NOTICE_IN: f32 = 0.18; // появление, сек
 const NOTICE_HOLD: f32 = 1.8; // показ, сек
 const NOTICE_OUT: f32 = 0.45; // исчезновение, сек
@@ -18,6 +25,19 @@ const SLOT_GAP: f32 = 4.0;
 pub(crate) const HOTBAR_WIDTH: f32 =
     HOTBAR_SLOTS as f32 * SLOT_SIZE + (HOTBAR_SLOTS as f32 - 1.0) * SLOT_GAP;
 pub(crate) const HOTBAR_TOP: f32 = SLOT_SIZE + 8.0;
+
+// Шкалы выживания над хотбаром
+const STATS_BAR_WIDTH: f32 = STAT_BAR_W;
+const STATS_BAR_HEIGHT: f32 = STAT_ICON_SIZE;
+const STATS_GAP: f32 = 6.0;
+const STATS_BOTTOM: f32 = HOTBAR_TOP + 6.0;
+pub(crate) const STATS_TOP: f32 = STATS_BOTTOM + STATS_BAR_HEIGHT;
+pub(crate) const STATS_TOTAL_WIDTH: f32 = 4.0 * STATS_BAR_WIDTH + 3.0 * STATS_GAP;
+const NOTICE_BOTTOM: f32 = STATS_TOP + 12.0;
+const STATS_TRACK_TOP: f32 = (STATS_BAR_HEIGHT - STAT_BAR_H) * 0.5;
+const STAT_LEVELS: f32 = 12.0;
+const STAT_ANIMATION_SECS: f32 = 0.90;
+
 const SLOT_BG: Color = Color::srgba(0.13, 0.36, 0.37, 0.50);
 const SLOT_EDGE: Color = Color::srgba(0.30, 0.58, 0.60, 0.30);
 const SLOT_BG_SEL: Color = Color::srgba(0.19, 0.44, 0.48, 0.54);
@@ -31,6 +51,48 @@ pub(crate) struct Slot(usize);
 pub(crate) struct SlotIcon(usize);
 #[derive(Component)]
 pub(crate) struct SlotCount(usize);
+#[derive(Component)]
+pub(crate) struct StatFill {
+    kind: StatKind,
+    start: f32,
+    target: f32,
+    elapsed: f32,
+}
+
+impl StatFill {
+    fn new(kind: StatKind) -> Self {
+        Self {
+            kind,
+            start: 100.0,
+            target: 100.0,
+            elapsed: STAT_ANIMATION_SECS,
+        }
+    }
+
+    fn advance(&mut self, value: f32, dt: f32) -> f32 {
+        let target = stat_display_level(value);
+        if target != self.target {
+            self.start = self.displayed();
+            self.target = target;
+            self.elapsed = 0.0;
+        }
+        self.elapsed = (self.elapsed + dt).min(STAT_ANIMATION_SECS);
+        self.displayed()
+    }
+
+    fn displayed(&self) -> f32 {
+        let t = self.elapsed / STAT_ANIMATION_SECS;
+        let eased = t * t * t * (t * (6.0 * t - 15.0) + 10.0);
+        self.start + (self.target - self.start) * eased
+    }
+}
+
+fn stat_display_level(value: f32) -> f32 {
+    let value = value.clamp(0.0, 100.0);
+    let level = (value * STAT_LEVELS / 100.0).round();
+    let level = if value > 0.0 { level.max(1.0) } else { 0.0 };
+    level * 100.0 / STAT_LEVELS
+}
 #[derive(Component)]
 pub(crate) struct DragGhost;
 #[derive(Component)]
@@ -123,6 +185,117 @@ fn count_text(slot: &mut ChildSpawnerCommands<'_>, idx: usize, font: &Handle<Fon
         SlotCount(idx),
         Pickable::IGNORE,
     ));
+}
+
+fn stat_art(hud: &Hud, kind: StatKind) -> &StatArt {
+    &hud.stats[kind.index()]
+}
+
+/// Одна шкала: гладкие текстуры трека и заливки, круглая иконка слева.
+fn spawn_stat_bar(row: &mut ChildSpawnerCommands<'_>, kind: StatKind, hud: &Hud) {
+    let art = stat_art(hud, kind);
+    row.spawn((
+        Node {
+            width: px(STATS_BAR_WIDTH),
+            min_width: px(STAT_TRACK_LEFT + 8.0),
+            height: px(STATS_BAR_HEIGHT),
+            ..default()
+        },
+        Pickable::IGNORE,
+    ))
+    .with_children(|bar| {
+        // трек с рамкой
+        bar.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(STAT_TRACK_LEFT),
+                top: px(STATS_TRACK_TOP),
+                right: px(0),
+                height: px(STAT_BAR_H),
+                ..default()
+            },
+            ImageNode::new(art.track.clone()).with_mode(NodeImageMode::Stretch),
+            Pickable::IGNORE,
+        ));
+
+        // Заливка занимает долю доступной ширины трека.
+        bar.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(STAT_FILL_LEFT),
+                top: px(STAT_FILL_TOP),
+                right: px(2),
+                height: px(STAT_FILL_H),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|area| {
+            area.spawn((
+                StatFill::new(kind),
+                Node {
+                    width: percent(100),
+                    height: px(STAT_FILL_H),
+                    ..default()
+                },
+                ImageNode::new(art.fill.clone()).with_mode(NodeImageMode::Stretch),
+                Pickable::IGNORE,
+            ));
+        });
+
+        // круглая иконка
+        bar.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                top: px(0),
+                width: px(STAT_ICON_SIZE),
+                height: px(STAT_ICON_SIZE),
+                ..default()
+            },
+            ImageNode::new(art.icon.clone()),
+            Pickable::IGNORE,
+        ));
+
+        // белый глиф поверх иконки
+        bar.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px((STAT_ICON_SIZE - 16.0) * 0.5),
+                top: px((STAT_ICON_SIZE - 16.0) * 0.5),
+                width: px(16),
+                height: px(16),
+                ..default()
+            },
+            ImageNode::new(art.glyph.clone()),
+            Pickable::IGNORE,
+        ));
+    });
+}
+
+fn spawn_stat_bars(commands: &mut Commands, hud: &Hud) {
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: px(STATS_BOTTOM),
+                width: percent(100),
+                justify_content: JustifyContent::Center,
+                column_gap: px(STATS_GAP),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|row| {
+            for kind in [
+                StatKind::Health,
+                StatKind::Hunger,
+                StatKind::Cold,
+                StatKind::Thirst,
+            ] {
+                spawn_stat_bar(row, kind, hud);
+            }
+        });
 }
 
 pub(crate) fn setup_ui(mut commands: Commands, hud: Res<Hud>) {
@@ -219,6 +392,7 @@ pub(crate) fn setup_ui(mut commands: Commands, hud: Res<Hud>) {
                     BorderColor::all(if selected { SLOT_EDGE_SEL } else { SLOT_EDGE }),
                 ))
                 .observe(on_slot_press)
+                .observe(on_slot_click)
                 .observe(on_slot_drag_start)
                 .observe(on_slot_drag_end)
                 .observe(on_slot_drop)
@@ -257,14 +431,44 @@ pub(crate) fn setup_ui(mut commands: Commands, hud: Res<Hud>) {
                 });
             }
         });
+
+    // Шкалы HP, голода, холода и жажды — над хотбаром
+    spawn_stat_bars(&mut commands, &hud);
 }
 
 // ----------------------- Перетаскивание предметов -----------------------------
 
 fn on_slot_press(ev: On<PointerPress>, slots: Query<&Slot>, mut sel: ResMut<SelectedSlot>) {
+    if ev.button != PointerButton::Primary {
+        return;
+    }
+    let Ok(slot) = slots.get(ev.entity) else {
+        return;
+    };
+
+    if sel.0 != slot.0 {
+        sel.0 = slot.0;
+    }
+}
+
+fn on_slot_click(
+    ev: On<PointerClick>,
+    slots: Query<&Slot>,
+    drag: Res<DragState>,
+    state: Res<State<GameState>>,
+    mut inv: ResMut<Inventory>,
+    mut stats: ResMut<Stats>,
+) {
+    if ev.button != PointerButton::Primary
+        || drag.from.is_some()
+        || *state.get() != GameState::Playing
+    {
+        return;
+    }
     if let Ok(slot) = slots.get(ev.entity) {
-        if sel.0 != slot.0 {
-            sel.0 = slot.0;
+        if inv.slots[slot.0].is_some_and(|stack| stack.kind == ResourceKind::Berry) {
+            inv.take_one(slot.0);
+            stats.eat_berry();
         }
     }
 }
@@ -275,6 +479,9 @@ fn on_slot_drag_start(
     inv: Res<Inventory>,
     mut drag: ResMut<DragState>,
 ) {
+    if ev.button != PointerButton::Primary {
+        return;
+    }
     if let Ok(slot) = slots.get(ev.entity) {
         if inv.slots[slot.0].is_some() {
             drag.from = Some(slot.0);
@@ -367,14 +574,15 @@ pub(crate) fn reset_drag(mut d: ResMut<DragState>) {
     d.from = None;
 }
 
-/// Курсор над полосой хотбара (клики там не должны бить).
+/// Курсор над нижним HUD (хотбар и шкалы) — клики там не должны бить.
 pub(crate) fn cursor_over_hotbar(window: &Window) -> bool {
     let Some(c) = window.cursor_position() else {
         return false;
     };
-    let half = HOTBAR_WIDTH * 0.5 + 6.0;
+    let half = HOTBAR_WIDTH.max(STATS_TOTAL_WIDTH) * 0.5 + 6.0;
     let mid = window.width() * 0.5;
-    c.y > window.height() - (SLOT_SIZE + 16.0) && c.x > mid - half && c.x < mid + half
+    let height = 8.0 + SLOT_SIZE + 6.0 + STATS_BAR_HEIGHT + 6.0;
+    c.y > window.height() - height && c.x > mid - half && c.x < mid + half
 }
 
 /// Появление (с подъёмом) -> показ -> плавное исчезновение уведомления.
@@ -424,6 +632,39 @@ pub(crate) fn update_notice(
     *bg = BackgroundColor(Color::NONE);
     *border = BorderColor::all(Color::NONE);
     txt_col.0 = Color::srgba(1.0, 1.0, 1.0, alpha);
+}
+
+pub(crate) fn update_stat_bars(
+    time: Res<Time>,
+    stats: Res<Stats>,
+    mut fills: Query<(&mut StatFill, &mut Node)>,
+) {
+    for (mut fill, mut node) in &mut fills {
+        let value = stats.get(fill.kind);
+        let width = percent(fill.advance(value, time.delta_secs()));
+        if node.width != width {
+            node.width = width;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bars_glide_to_a_visible_step_and_hold_between_steps() {
+        let mut fill = StatFill::new(StatKind::Thirst);
+        assert_eq!(fill.advance(98.0, 1.0), 100.0);
+        let half = fill.advance(95.0, STAT_ANIMATION_SECS * 0.5);
+        assert!(half < 100.0 && half > 92.0);
+        let low = fill.advance(95.0, STAT_ANIMATION_SECS * 0.5);
+        assert!(100.0 - low > 8.0);
+        assert_eq!(fill.advance(94.0, 1.0), low);
+        assert_eq!(fill.advance(100.0, 1.0), 100.0);
+        assert!(fill.advance(1.0, 1.0) > 0.0);
+        assert_eq!(fill.advance(0.0, 1.0), 0.0);
+    }
 }
 
 pub(crate) fn update_ui(

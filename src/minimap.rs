@@ -2,7 +2,7 @@ use bevy::picking::Pickable;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
-use crate::hud::{HOTBAR_TOP, HOTBAR_WIDTH};
+use crate::hud::{HOTBAR_WIDTH, STATS_TOP, STATS_TOTAL_WIDTH};
 use crate::lakes::Lakes;
 use crate::player::Player;
 use crate::visuals::{rgb, sd_poly, Canvas};
@@ -149,10 +149,7 @@ mod tests {
             .resolution
             .set(800.0, 600.0);
         world.run_system_cached(update_minimap).unwrap();
-        assert_eq!(
-            panel.single(&world).unwrap().0.bottom,
-            px(HOTBAR_TOP + 12.0)
-        );
+        assert_eq!(panel.single(&world).unwrap().0.bottom, px(STATS_TOP + 12.0));
     }
 }
 
@@ -170,11 +167,11 @@ pub(crate) fn update_minimap(
     }
     visibility.set_if_neq(Visibility::Inherited);
 
-    let hotbar_left = (window.width() - HOTBAR_WIDTH) * 0.5;
+    let hotbar_left = (window.width() - HOTBAR_WIDTH.max(STATS_TOTAL_WIDTH)) * 0.5;
     let compact = hotbar_left < MAP_WIDTH + SCREEN_MARGIN * 1.5;
     let width = px(if compact { 144.0 } else { MAP_WIDTH });
     let bottom = px(if compact {
-        HOTBAR_TOP + 12.0
+        STATS_TOP + 12.0
     } else {
         SCREEN_MARGIN
     });

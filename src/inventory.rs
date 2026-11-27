@@ -30,6 +30,17 @@ impl Inventory {
         false
     }
 
+    /// Забирает один предмет из слота. Возвращает тип предмета, если слот не пуст.
+    pub(crate) fn take_one(&mut self, slot: usize) -> Option<ResourceKind> {
+        let stack = self.slots.get_mut(slot)?.as_mut()?;
+        let kind = stack.kind;
+        stack.n -= 1;
+        if stack.n == 0 {
+            self.slots[slot] = None;
+        }
+        Some(kind)
+    }
+
     /// Перенос между слотами: пустой — перемещает, тот же тип — сливает, иначе меняет местами.
     pub(crate) fn move_slot(&mut self, from: usize, to: usize) {
         if from == to || from >= HOTBAR_SLOTS || to >= HOTBAR_SLOTS {

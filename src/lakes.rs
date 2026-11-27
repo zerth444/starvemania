@@ -248,7 +248,11 @@ pub(crate) fn setup_lakes(
     // Три плоских слоя: обводка, светлая кайма переменной толщины, тёмная середина (большая часть).
     for lake in &lakes {
         let layers = [
-            (-8.80, meshes.add(lake.layer_mesh(|a| lake.offset_point(a, OUTLINE_PX))), &outline),
+            (
+                -8.80,
+                meshes.add(lake.layer_mesh(|a| lake.offset_point(a, OUTLINE_PX))),
+                &outline,
+            ),
             (-8.70, meshes.add(lake.layer_mesh(|a| lake.point(a))), &rim),
             (
                 -8.60,
@@ -286,7 +290,10 @@ pub(crate) fn setup_lakes(
             }
             let r = rng.range(16.0, 30.0);
             let p = lake.center
-                + Vec2::new(rng.range(-1.0, 1.0) * inner.x, rng.range(-1.0, 1.0) * inner.y);
+                + Vec2::new(
+                    rng.range(-1.0, 1.0) * inner.x,
+                    rng.range(-1.0, 1.0) * inner.y,
+                );
             // листья не заходят на светлую кайму
             let room = (inner - Vec2::splat(r * 1.4)).max(Vec2::splat(10.0));
             if lake.ratio_for(p, room) >= 1.0 {
@@ -414,12 +421,25 @@ pub(crate) fn water_trail(
     let delta = pos - st.last.unwrap_or(pos);
     let moved = delta.length();
     st.last = Some(pos);
-    let dir = if moved > 0.01 { delta / moved } else { Vec2::ZERO };
+    let dir = if moved > 0.01 {
+        delta / moved
+    } else {
+        Vec2::ZERO
+    };
 
     if in_water != st.was_in {
         st.was_in = in_water;
         st.counter = st.counter.wrapping_add(7);
-        spawn_splash(&mut commands, &mut mats, &assets, &sh, pos, dir, true, st.counter);
+        spawn_splash(
+            &mut commands,
+            &mut mats,
+            &assets,
+            &sh,
+            pos,
+            dir,
+            true,
+            st.counter,
+        );
     } else if in_water {
         st.travelled += moved;
         while st.travelled >= SPLASH_STEP {

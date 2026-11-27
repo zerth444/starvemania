@@ -8,6 +8,7 @@ use crate::inventory::Inventory;
 use crate::player::{Player, PLAYER_R};
 use crate::save::{load_game, save_game};
 use crate::settings::SettingsReturn;
+use crate::survival::Stats;
 use crate::visuals::HUD_FONT;
 use crate::world::WORLD_HALF;
 use crate::GameState;
@@ -211,13 +212,15 @@ fn on_to_main_menu(_: On<Activate>, mut next: ResMut<NextState<GameState>>) {
 fn on_main_load(
     _: On<Activate>,
     mut inv: ResMut<Inventory>,
+    mut stats: ResMut<Stats>,
     mut player: Single<&mut Transform, With<Player>>,
     mut next: ResMut<NextState<GameState>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
 ) {
     match load_game() {
-        Some((loaded, pos)) => {
+        Some((loaded, pos, loaded_stats)) => {
             *inv = loaded;
+            *stats = loaded_stats;
             let lim = WORLD_HALF - PLAYER_R - 8.0;
             let p = pos.clamp(Vec2::splat(-lim), Vec2::splat(lim));
             player.translation.x = p.x;
@@ -235,10 +238,11 @@ fn on_main_load(
 fn on_save(
     _: On<Activate>,
     inv: Res<Inventory>,
+    stats: Res<Stats>,
     player: Single<&Transform, With<Player>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
 ) {
-    let msg = match save_game(&inv, player.translation.truncate()) {
+    let msg = match save_game(&inv, player.translation.truncate(), &stats) {
         Ok(_) => "Saved!",
         Err(_) => "Save failed (IO error)",
     };
@@ -250,12 +254,14 @@ fn on_save(
 fn on_load(
     _: On<Activate>,
     mut inv: ResMut<Inventory>,
+    mut stats: ResMut<Stats>,
     mut player: Single<&mut Transform, With<Player>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
 ) {
     match load_game() {
-        Some((loaded, pos)) => {
+        Some((loaded, pos, loaded_stats)) => {
             *inv = loaded;
+            *stats = loaded_stats;
             let lim = WORLD_HALF - PLAYER_R - 8.0;
             let p = pos.clamp(Vec2::splat(-lim), Vec2::splat(lim));
             player.translation.x = p.x;

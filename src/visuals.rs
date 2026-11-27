@@ -5,6 +5,8 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::text::Font;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+use crate::survival::StatKind;
+
 const ICON_PX: usize = 96; // размер процедурных иконок
 
 const COL_TREE: Color = Color::srgb(0.20, 0.51, 0.33);
@@ -23,6 +25,7 @@ pub(crate) struct Hud {
     pub(crate) wood: Handle<Image>,
     pub(crate) stone: Handle<Image>,
     pub(crate) berry: Handle<Image>,
+    pub(crate) stats: [StatArt; 4],
     pub(crate) font: Handle<Font>,
 }
 
@@ -123,7 +126,8 @@ pub(crate) fn triangle_fan_mesh(positions: Vec<[f32; 3]>) -> Mesh {
 // --------------------- Процедурные иконки для HUD ----------------------------
 
 pub(crate) struct Canvas {
-    n: usize,
+    w: usize,
+    h: usize,
     px: Vec<[f32; 4]>,
 }
 
@@ -138,22 +142,27 @@ pub(crate) fn rgb(hex: u32, a: f32) -> [f32; 4] {
 
 impl Canvas {
     pub(crate) fn new(n: usize) -> Self {
+        Self::new_sized(n, n)
+    }
+
+    pub(crate) fn new_sized(w: usize, h: usize) -> Self {
         Self {
-            n,
-            px: vec![[0.0; 4]; n * n],
+            w,
+            h,
+            px: vec![[0.0; 4]; w * h],
         }
     }
 
     /// Закрашивает всё, где sdf(p) < 0, со сглаживанием краёв.
     pub(crate) fn paint(&mut self, col: [f32; 4], sdf: impl Fn(Vec2) -> f32) {
-        for y in 0..self.n {
-            for x in 0..self.n {
+        for y in 0..self.h {
+            for x in 0..self.w {
                 let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
                 let a = (0.5 - sdf(p)).clamp(0.0, 1.0) * col[3];
                 if a <= 0.0 {
                     continue;
                 }
-                let d = &mut self.px[y * self.n + x];
+                let d = &mut self.px[y * self.w + x];
                 let out_a = a + d[3] * (1.0 - a);
                 for c in 0..3 {
                     d[c] = (col[c] * a + d[c] * d[3] * (1.0 - a)) / out_a;
@@ -163,8 +172,14 @@ impl Canvas {
         }
     }
 
+    /// Рисует в координатах 1x на увеличенном холсте: края получаются гладкими
+    /// после уменьшения в `downsample`.
+    pub(crate) fn paint_scaled(&mut self, scale: f32, col: [f32; 4], sdf: impl Fn(Vec2) -> f32) {
+        self.paint(col, |p| sdf(p / scale) * scale);
+    }
+
     pub(crate) fn into_image(self) -> Image {
-        let mut data = Vec::with_capacity(self.n * self.n * 4);
+        let mut data = Vec::with_capacity(self.w * self.h * 4);
         for p in &self.px {
             for c in 0..4 {
                 data.push((p[c].clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
@@ -172,8 +187,53 @@ impl Canvas {
         }
         Image::new(
             Extent3d {
-                width: self.n as u32,
-                height: self.n as u32,
+                width: self.w as u32,
+                height: self.h as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            data,
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        )
+    }
+
+    /// Усредняет блоки `factor`x`factor` в один пиксель. Цвет усредняется
+    /// с учётом альфы, чтобы на краях не было тёмной каймы.
+    pub(crate) fn downsample(self, factor: usize) -> Image {
+        let w = self.w / factor;
+        let h = self.h / factor;
+        let mut data = Vec::with_capacity(w * h * 4);
+        for y in 0..h {
+            for x in 0..w {
+                let mut rgb = [0.0f32; 3];
+                let mut alpha = 0.0f32;
+                for dy in 0..factor {
+                    for dx in 0..factor {
+                        let p = self.px[(y * factor + dy) * self.w + x * factor + dx];
+                        for c in 0..3 {
+                            rgb[c] += p[c] * p[3];
+                        }
+                        alpha += p[3];
+                    }
+                }
+                let inv = 1.0 / (factor * factor) as f32;
+                let out_a = alpha * inv;
+                let (r, g, b) = if alpha > 0.0 {
+                    (rgb[0] / alpha, rgb[1] / alpha, rgb[2] / alpha)
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                data.push((r.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                data.push((g.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                data.push((b.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                data.push((out_a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+            }
+        }
+        Image::new(
+            Extent3d {
+                width: w as u32,
+                height: h as u32,
                 depth_or_array_layers: 1,
             },
             TextureDimension::D2,
@@ -193,6 +253,30 @@ fn sd_capsule(p: Vec2, a: Vec2, b: Vec2, r: f32) -> f32 {
     let ba = b - a;
     let h = (pa.dot(ba) / ba.dot(ba)).clamp(0.0, 1.0);
     (pa - ba * h).length() - r
+}
+
+fn sd_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> f32 {
+    fn cross(a: Vec2, b: Vec2) -> f32 {
+        a.x * b.y - a.y * b.x
+    }
+    let d = sd_capsule(p, a, b, 0.0)
+        .min(sd_capsule(p, b, c, 0.0))
+        .min(sd_capsule(p, c, a, 0.0));
+    let d1 = cross(b - a, p - a);
+    let d2 = cross(c - b, p - b);
+    let d3 = cross(a - c, p - c);
+    let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
+    let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
+    if has_neg && has_pos {
+        d
+    } else {
+        -d
+    }
+}
+
+fn sd_round_box(p: Vec2, half: Vec2, radius: f32) -> f32 {
+    let q = p.abs() - half + Vec2::splat(radius);
+    q.max(Vec2::ZERO).length() + q.x.max(q.y).min(0.0) - radius
 }
 
 pub(crate) fn sd_poly(p: Vec2, c: Vec2, n: usize, radius: f32, rot: f32) -> f32 {
@@ -265,6 +349,165 @@ fn make_berry_icon() -> Image {
     cv.into_image()
 }
 
+// --------------------- Шкалы выживания -------------------------------------
+
+/// Рисуем в 4x и уменьшаем — края получаются гладкими, без лесенки.
+const STAT_SS: usize = 4;
+pub(crate) const STAT_BAR_W: f32 = 164.0;
+pub(crate) const STAT_BAR_H: f32 = 16.0;
+pub(crate) const STAT_ICON_SIZE: f32 = 24.0;
+pub(crate) const STAT_TRACK_LEFT: f32 = STAT_ICON_SIZE + 2.0;
+pub(crate) const STAT_FILL_W: f32 = STAT_BAR_W - STAT_FILL_LEFT - 2.0;
+pub(crate) const STAT_FILL_H: f32 = 12.0;
+pub(crate) const STAT_FILL_LEFT: f32 = STAT_TRACK_LEFT + 2.0;
+pub(crate) const STAT_FILL_TOP: f32 = (STAT_ICON_SIZE - STAT_FILL_H) * 0.5;
+const STAT_RADIUS: f32 = 3.0;
+const STAT_FILL_RADIUS: f32 = 2.0;
+const STAT_BORDER_PX: f32 = 1.5;
+
+const ICON_GLYPH: u32 = 0xF5F3EA;
+
+const HEALTH_FILL_HEX: u32 = 0x78AC51;
+const HEALTH_TRACK_HEX: u32 = 0x26401F;
+const HEALTH_ICON_HEX: u32 = 0x1B331A;
+const HUNGER_FILL_HEX: u32 = 0xAD4133;
+const HUNGER_TRACK_HEX: u32 = 0x4A1C1A;
+const HUNGER_ICON_HEX: u32 = 0x3B1513;
+const COLD_FILL_HEX: u32 = 0x80B4CC;
+const COLD_TRACK_HEX: u32 = 0x22313D;
+const COLD_ICON_HEX: u32 = 0x1A2733;
+const THIRST_FILL_HEX: u32 = 0x2369AA;
+const THIRST_TRACK_HEX: u32 = 0x1C2E49;
+const THIRST_ICON_HEX: u32 = 0x15253C;
+
+pub(crate) struct StatArt {
+    pub(crate) track: Handle<Image>,
+    pub(crate) fill: Handle<Image>,
+    pub(crate) icon: Handle<Image>,
+    pub(crate) glyph: Handle<Image>,
+}
+
+fn make_stat_track(track_hex: u32, fill_hex: u32) -> Image {
+    let w = STAT_BAR_W - STAT_TRACK_LEFT;
+    let h = STAT_BAR_H;
+    let mut cv = Canvas::new_sized((w * STAT_SS as f32) as usize, (h * STAT_SS as f32) as usize);
+    let c = Vec2::new(w * 0.5, h * 0.5);
+    let half = Vec2::new(w * 0.5, h * 0.5);
+    let inner_half = half - Vec2::splat(STAT_BORDER_PX);
+    cv.paint_scaled(STAT_SS as f32, rgb(fill_hex, 1.0), |p| {
+        sd_round_box(p - c, half, STAT_RADIUS)
+    });
+    cv.paint_scaled(STAT_SS as f32, rgb(track_hex, 1.0), |p| {
+        sd_round_box(p - c, inner_half, (STAT_RADIUS - STAT_BORDER_PX).max(0.0))
+    });
+    cv.downsample(STAT_SS)
+}
+
+fn make_stat_fill(fill_hex: u32) -> Image {
+    let w = STAT_FILL_W;
+    let h = STAT_FILL_H;
+    let mut cv = Canvas::new_sized((w * STAT_SS as f32) as usize, (h * STAT_SS as f32) as usize);
+    let c = Vec2::new(w * 0.5, h * 0.5);
+    let half = Vec2::new(w * 0.5, h * 0.5);
+    cv.paint_scaled(STAT_SS as f32, rgb(fill_hex, 1.0), |p| {
+        sd_round_box(p - c, half, STAT_FILL_RADIUS)
+    });
+    cv.downsample(STAT_SS)
+}
+
+fn make_stat_icon(icon_hex: u32, fill_hex: u32) -> Image {
+    let s = STAT_ICON_SIZE;
+    let mut cv = Canvas::new_sized((s * STAT_SS as f32) as usize, (s * STAT_SS as f32) as usize);
+    let c = Vec2::splat(s * 0.5);
+    cv.paint_scaled(STAT_SS as f32, rgb(fill_hex, 1.0), |p| {
+        sd_circle(p, c, s * 0.5)
+    });
+    cv.paint_scaled(STAT_SS as f32, rgb(icon_hex, 1.0), |p| {
+        sd_circle(p, c, s * 0.5 - STAT_BORDER_PX)
+    });
+    cv.downsample(STAT_SS)
+}
+
+fn stat_palette(kind: StatKind) -> (u32, u32, u32) {
+    match kind {
+        StatKind::Health => (HEALTH_FILL_HEX, HEALTH_TRACK_HEX, HEALTH_ICON_HEX),
+        StatKind::Hunger => (HUNGER_FILL_HEX, HUNGER_TRACK_HEX, HUNGER_ICON_HEX),
+        StatKind::Cold => (COLD_FILL_HEX, COLD_TRACK_HEX, COLD_ICON_HEX),
+        StatKind::Thirst => (THIRST_FILL_HEX, THIRST_TRACK_HEX, THIRST_ICON_HEX),
+    }
+}
+
+fn stat_glyph(kind: StatKind) -> Image {
+    match kind {
+        StatKind::Health => make_heart_icon(),
+        StatKind::Hunger => make_drumstick_icon(),
+        StatKind::Cold => make_thermometer_icon(),
+        StatKind::Thirst => make_drop_icon(),
+    }
+}
+
+fn make_stat_art(kind: StatKind, images: &mut Assets<Image>) -> StatArt {
+    let (fill, track, icon) = stat_palette(kind);
+    StatArt {
+        track: images.add(make_stat_track(track, fill)),
+        fill: images.add(make_stat_fill(fill)),
+        icon: images.add(make_stat_icon(icon, fill)),
+        glyph: images.add(stat_glyph(kind)),
+    }
+}
+
+fn make_heart_icon() -> Image {
+    let mut cv = Canvas::new(ICON_PX);
+    cv.paint(rgb(ICON_GLYPH, 1.0), |p| {
+        sd_circle(p, Vec2::new(35.0, 38.0), 16.5)
+            .min(sd_circle(p, Vec2::new(61.0, 38.0), 16.5))
+            .min(sd_triangle(
+                p,
+                Vec2::new(20.0, 43.0),
+                Vec2::new(76.0, 43.0),
+                Vec2::new(48.0, 77.0),
+            ))
+    });
+    cv.into_image()
+}
+
+fn make_drumstick_icon() -> Image {
+    let mut cv = Canvas::new(ICON_PX);
+    cv.paint(rgb(ICON_GLYPH, 1.0), |p| {
+        sd_capsule(p, Vec2::new(40.0, 56.0), Vec2::new(26.0, 70.0), 6.5)
+            .min(sd_circle(p, Vec2::new(21.0, 75.0), 7.5))
+            .min(sd_circle(p, Vec2::new(31.0, 80.0), 7.0))
+            .min(sd_circle(p, Vec2::new(56.0, 38.0), 22.0))
+            .min(sd_circle(p, Vec2::new(44.0, 48.0), 17.0))
+    });
+    cv.into_image()
+}
+
+fn make_thermometer_icon() -> Image {
+    let mut cv = Canvas::new(ICON_PX);
+    cv.paint(rgb(ICON_GLYPH, 1.0), |p| {
+        sd_capsule(p, Vec2::new(48.0, 24.0), Vec2::new(48.0, 57.0), 7.0).min(sd_circle(
+            p,
+            Vec2::new(48.0, 68.0),
+            14.0,
+        ))
+    });
+    cv.into_image()
+}
+
+fn make_drop_icon() -> Image {
+    let mut cv = Canvas::new(ICON_PX);
+    cv.paint(rgb(ICON_GLYPH, 1.0), |p| {
+        sd_circle(p, Vec2::new(48.0, 62.0), 19.0).min(sd_triangle(
+            p,
+            Vec2::new(48.0, 14.0),
+            Vec2::new(30.0, 54.0),
+            Vec2::new(66.0, 54.0),
+        ))
+    });
+    cv.into_image()
+}
+
 pub(crate) fn setup_shared(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -272,10 +515,12 @@ pub(crate) fn setup_shared(
     mut images: ResMut<Assets<Image>>,
     mut fonts: ResMut<Assets<Font>>,
 ) {
+    let stats = StatKind::ALL.map(|kind| make_stat_art(kind, &mut images));
     commands.insert_resource(Hud {
         wood: images.add(make_wood_icon()),
         stone: images.add(make_stone_icon()),
         berry: images.add(make_berry_icon()),
+        stats,
         font: fonts.add(Font::from_bytes(HUD_FONT.to_vec())),
     });
     commands.insert_resource(Shared {
