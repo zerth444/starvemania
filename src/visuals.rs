@@ -5,6 +5,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::text::Font;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
+use crate::inventory::ItemKind;
 use crate::survival::StatKind;
 
 const ICON_PX: usize = 96; // размер процедурных иконок
@@ -19,7 +20,7 @@ const COL_STONE_OUTLINE: Color = Color::srgb(0.74, 0.77, 0.80);
 const GOLD_OUTLINE: [u8; 3] = [92, 77, 40];
 const GOLD_BODY: [u8; 3] = [155, 130, 52];
 const GOLD_FACET: [u8; 3] = [210, 187, 82];
-const COL_BODY: Color = Color::srgb(0.82, 0.92, 0.94);
+pub(crate) const COL_BODY: Color = Color::srgb(0.82, 0.92, 0.94);
 const COL_BODY_OUTLINE: Color = Color::srgb(0.22, 0.48, 0.50);
 const COL_EYE: Color = Color::srgb(0.07, 0.07, 0.09);
 
@@ -31,6 +32,11 @@ pub(crate) struct Hud {
     pub(crate) gold: Handle<Image>,
     pub(crate) wooden_pickaxe: Handle<Image>,
     pub(crate) held_wooden_pickaxe: Handle<Image>,
+    pub(crate) stone_pickaxe: Handle<Image>,
+    pub(crate) held_stone_pickaxe: Handle<Image>,
+    pub(crate) golden_pickaxe: Handle<Image>,
+    pub(crate) held_golden_pickaxe: Handle<Image>,
+    pub(crate) workbench: Handle<Image>,
     pub(crate) berry: Handle<Image>,
     pub(crate) stats: [StatArt; 4],
     pub(crate) font: Handle<Font>,
@@ -166,8 +172,25 @@ impl Canvas {
 
     /// Закрашивает всё, где sdf(p) < 0, со сглаживанием краёв.
     pub(crate) fn paint(&mut self, col: [f32; 4], sdf: impl Fn(Vec2) -> f32) {
-        for y in 0..self.h {
-            for x in 0..self.w {
+        self.paint_region(
+            Vec2::ZERO,
+            Vec2::new(self.w as f32, self.h as f32),
+            col,
+            sdf,
+        );
+    }
+
+    pub(crate) fn paint_region(
+        &mut self,
+        min: Vec2,
+        max: Vec2,
+        col: [f32; 4],
+        sdf: impl Fn(Vec2) -> f32,
+    ) {
+        let x_range = min.x.floor().max(0.0) as usize..(max.x.ceil() as usize).min(self.w);
+        let y_range = min.y.floor().max(0.0) as usize..(max.y.ceil() as usize).min(self.h);
+        for y in y_range {
+            for x in x_range.clone() {
                 let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
                 let a = (0.5 - sdf(p)).clamp(0.0, 1.0) * col[3];
                 if a <= 0.0 {
@@ -259,14 +282,14 @@ fn sd_circle(p: Vec2, c: Vec2, r: f32) -> f32 {
     (p - c).length() - r
 }
 
-fn sd_capsule(p: Vec2, a: Vec2, b: Vec2, r: f32) -> f32 {
+pub(crate) fn sd_capsule(p: Vec2, a: Vec2, b: Vec2, r: f32) -> f32 {
     let pa = p - a;
     let ba = b - a;
     let h = (pa.dot(ba) / ba.dot(ba)).clamp(0.0, 1.0);
     (pa - ba * h).length() - r
 }
 
-fn sd_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> f32 {
+pub(crate) fn sd_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> f32 {
     fn cross(a: Vec2, b: Vec2) -> f32 {
         a.x * b.y - a.y * b.x
     }
@@ -285,7 +308,7 @@ fn sd_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> f32 {
     }
 }
 
-fn sd_round_box(p: Vec2, half: Vec2, radius: f32) -> f32 {
+pub(crate) fn sd_round_box(p: Vec2, half: Vec2, radius: f32) -> f32 {
     let q = p.abs() - half + Vec2::splat(radius);
     q.max(Vec2::ZERO).length() + q.x.max(q.y).min(0.0) - radius
 }
@@ -393,7 +416,52 @@ pub(crate) fn make_campfire_image(with_flame: bool) -> Image {
     cv.into_image()
 }
 
-fn make_wooden_pickaxe_image(inventory_icon: bool) -> Image {
+fn make_workbench_image() -> Image {
+    let mut cv = Canvas::new(ICON_PX);
+    for x in [22.0, 73.0] {
+        let rear = Vec2::new(x - 3.0, 52.0);
+        cv.paint(rgb(0x4F3527, 1.0), |p| {
+            sd_round_box(p - rear, Vec2::new(5.5, 15.0), 2.0)
+        });
+    }
+    cv.paint(rgb(0x68452D, 1.0), |p| {
+        sd_round_box(p - Vec2::new(48.0, 70.0), Vec2::new(27.0, 4.0), 2.0)
+    });
+    for x in [21.0, 75.0] {
+        let front = Vec2::new(x, 66.0);
+        cv.paint(rgb(0x493226, 1.0), |p| {
+            sd_round_box(p - front, Vec2::new(6.8, 17.0), 2.8)
+        });
+        cv.paint(rgb(0x9B724E, 1.0), |p| {
+            sd_round_box(p - front + Vec2::new(1.0, 1.5), Vec2::new(3.6, 13.0), 1.6)
+        });
+    }
+    cv.paint(rgb(0x503527, 1.0), |p| {
+        sd_round_box(p - Vec2::new(48.0, 38.0), Vec2::new(41.0, 22.0), 6.0)
+    });
+    cv.paint(rgb(0x99643F, 1.0), |p| {
+        sd_round_box(p - Vec2::new(48.0, 43.0), Vec2::new(38.0, 14.0), 4.0)
+    });
+    cv.paint(rgb(0xCEA06A, 1.0), |p| {
+        sd_round_box(p - Vec2::new(48.0, 32.0), Vec2::new(38.0, 13.0), 4.0)
+    });
+    for (start, end) in [
+        (Vec2::new(20.0, 28.0), Vec2::new(68.0, 27.0)),
+        (Vec2::new(29.0, 36.0), Vec2::new(76.0, 37.0)),
+    ] {
+        cv.paint(rgb(0xA5774E, 1.0), |p| sd_capsule(p, start, end, 0.85));
+    }
+    let vice = Vec2::new(69.0, 51.0);
+    cv.paint(rgb(0x594537, 1.0), |p| {
+        sd_round_box(p - vice, Vec2::new(10.0, 7.0), 2.5)
+    });
+    cv.paint(rgb(0xB8BDC1, 1.0), |p| {
+        sd_capsule(p, vice - Vec2::X * 5.0, vice + Vec2::X * 5.0, 1.5)
+    });
+    cv.into_image()
+}
+
+fn make_pickaxe_image(inventory_icon: bool, kind: ItemKind) -> Image {
     let mut cv = Canvas::new(ICON_PX);
     let (grip, head_offset, outline) = if inventory_icon {
         (
@@ -445,9 +513,14 @@ fn make_wooden_pickaxe_image(inventory_icon: bool) -> Image {
             distance
         }
     };
-    cv.paint(rgb(0x53483D, 1.0), |p| head(p) - 1.5);
-    cv.paint(rgb(0xA29480, 1.0), head);
-    cv.paint(rgb(0xC1B39D, 1.0), |p| {
+    let (edge, face, highlight) = match kind {
+        ItemKind::StonePickaxe => (0x414C54, 0x879CA8, 0xBDCED6),
+        ItemKind::GoldenPickaxe => (0x64461E, 0xD9A83C, 0xFFDC75),
+        _ => (0x53483D, 0xA29480, 0xC1B39D),
+    };
+    cv.paint(rgb(edge, 1.0), |p| head(p) - 1.5);
+    cv.paint(rgb(face, 1.0), head);
+    cv.paint(rgb(highlight, 1.0), |p| {
         sd_capsule(
             p - head_offset,
             Vec2::new(46.0, 48.0),
@@ -639,8 +712,13 @@ pub(crate) fn setup_shared(
         stone: images.add(make_mineral_icon(false)),
         gold: images.add(make_mineral_icon(true)),
         campfire: images.add(make_campfire_image(true)),
-        wooden_pickaxe: images.add(make_wooden_pickaxe_image(true)),
-        held_wooden_pickaxe: images.add(make_wooden_pickaxe_image(false)),
+        wooden_pickaxe: images.add(make_pickaxe_image(true, ItemKind::WoodenPickaxe)),
+        held_wooden_pickaxe: images.add(make_pickaxe_image(false, ItemKind::WoodenPickaxe)),
+        stone_pickaxe: images.add(make_pickaxe_image(true, ItemKind::StonePickaxe)),
+        held_stone_pickaxe: images.add(make_pickaxe_image(false, ItemKind::StonePickaxe)),
+        golden_pickaxe: images.add(make_pickaxe_image(true, ItemKind::GoldenPickaxe)),
+        held_golden_pickaxe: images.add(make_pickaxe_image(false, ItemKind::GoldenPickaxe)),
+        workbench: images.add(make_workbench_image()),
         berry: images.add(make_berry_icon()),
         stats,
         font: fonts.add(Font::from_bytes(HUD_FONT.to_vec())),

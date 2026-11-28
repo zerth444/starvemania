@@ -5,7 +5,7 @@
 use bevy::prelude::*;
 
 use crate::berries::BerryBush;
-use crate::campfire::Campfire;
+use crate::campfire::{Campfire, Workbench};
 use crate::crafting::Crafting;
 use crate::hud::{Notice, SelectedSlot};
 use crate::inventory::Inventory;
@@ -28,7 +28,8 @@ const HP_DRAIN_PER_EMPTY: f32 = 2.5;
 const HP_REGEN: f32 = 1.0;
 const BERRY_HUNGER: f32 = 12.0;
 const DRINK_RATE: f32 = 4.0;
-const REGEN_THRESHOLD: f32 = 30.0;
+const REGEN_THRESHOLD: f32 = MAX_STAT * 0.8;
+const FULL_REGEN_MULTIPLIER: f32 = 1.3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum StatKind {
@@ -114,27 +115,25 @@ impl Stats {
             + CAMPFIRE_WARMTH * warm_time)
             .clamp(0.0, MAX_STAT);
 
-        let empty = [self.hunger <= 0.0, self.thirst <= 0.0, self.cold <= 0.0]
-            .into_iter()
-            .filter(|empty| *empty)
-            .count() as f32;
+        let needs = [self.hunger, self.thirst, self.cold];
+        let empty = needs.into_iter().filter(|value| *value <= 0.0).count() as f32;
 
         let damage = HP_DRAIN_PER_EMPTY * empty * dt + FIRE_DAMAGE_PER_SECOND * burn_time;
         if damage > 0.0 {
             self.health = (self.health - damage).max(0.0);
-        } else if self.hunger > REGEN_THRESHOLD
-            && self.thirst > REGEN_THRESHOLD
-            && self.cold > REGEN_THRESHOLD
-        {
-            self.health = (self.health + HP_REGEN * dt).min(MAX_STAT);
+        } else if self.health > 0.0 {
+            let ready = needs
+                .into_iter()
+                .filter(|value| *value >= REGEN_THRESHOLD)
+                .count();
+            let multiplier = match ready {
+                3 => FULL_REGEN_MULTIPLIER,
+                2 => 1.0,
+                _ => 0.0,
+            };
+            self.health = (self.health + HP_REGEN * multiplier * dt).min(MAX_STAT);
         }
-
-        if self.health <= 0.0 {
-            self.reset();
-            true
-        } else {
-            false
-        }
+        self.health <= 0.0
     }
 }
 
@@ -206,6 +205,7 @@ pub(crate) fn finish_dead_run(
     mut commands: Commands,
     mut ended: ResMut<RunEnded>,
     mut saves: ResMut<RunSaves>,
+    mut stats: ResMut<Stats>,
     mut inventory: ResMut<Inventory>,
     mut crafting: ResMut<Crafting>,
     mut selected: ResMut<SelectedSlot>,
@@ -214,7 +214,7 @@ pub(crate) fn finish_dead_run(
     mut camera: Single<&mut Transform, (With<Camera2d>, Without<Player>)>,
     terrain: PlayerTerrain,
     lakes: Res<Lakes>,
-    transient: Query<Entity, Or<(With<Campfire>, With<Ripple>, With<Droplet>)>>,
+    transient: Query<Entity, Or<(With<Campfire>, With<Workbench>, With<Ripple>, With<Droplet>)>>,
     mut bushes: Query<&mut BerryBush>,
     mut feedback: Query<&mut Feedback>,
 ) {
@@ -223,6 +223,7 @@ pub(crate) fn finish_dead_run(
         error!("Could not mark the dead run's save as ended: {error}");
     }
     *inventory = Inventory::default();
+    stats.reset();
     *crafting = Crafting::default();
     *selected = SelectedSlot::default();
     *notice = Notice::default();
@@ -339,7 +340,21 @@ mod tests {
             cold: 0.0,
         };
         assert!(dying.advance(1.0, 0.0, 0.0, 0.0));
-        assert_eq!(dying, Stats::default());
+        assert_eq!(dying.health, 0.0);
+    }
+
+    #[test]
+    fn health_regeneration_depends_on_how_many_needs_are_above_threshold() {
+        for (thirst, cold, recovered) in [(79.0, 70.0, 0.0), (82.0, 70.0, 1.0), (82.0, 82.0, 1.3)] {
+            let mut stats = Stats {
+                health: 50.0,
+                hunger: 82.0,
+                thirst,
+                cold,
+            };
+            assert!(!stats.advance(1.0, 0.0, 0.0, 0.0));
+            assert!((stats.health - (50.0 + recovered)).abs() < 0.001);
+        }
     }
 
     #[test]

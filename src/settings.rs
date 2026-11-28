@@ -43,6 +43,7 @@ pub(crate) struct Settings {
     pub(crate) show_fps: bool,
     pub(crate) show_frame_ms: bool,
     pub(crate) show_coords: bool,
+    pub(crate) show_zoom: bool,
     /// 0 = без ограничения.
     pub(crate) fps_cap: u32,
     pub(crate) vsync: bool,
@@ -58,10 +59,11 @@ impl Default for Settings {
             show_fps: false,
             show_frame_ms: false,
             show_coords: false,
+            show_zoom: false,
             fps_cap: 0,
             vsync: true,
             fixed_camera: false,
-            camera_distance: 1.0,
+            camera_distance: 0.70,
         }
     }
 }
@@ -80,6 +82,7 @@ impl Settings {
                     "show_fps" => s.show_fps = flag,
                     "show_frame_ms" => s.show_frame_ms = flag,
                     "show_coords" => s.show_coords = flag,
+                    "show_zoom" => s.show_zoom = flag,
                     "vsync" => s.vsync = flag,
                     "fixed_camera" => s.fixed_camera = flag,
                     "fps_cap" => {
@@ -102,16 +105,29 @@ impl Settings {
     fn save(&self) {
         let b = |v: bool| if v { 1 } else { 0 };
         let out = format!(
-            "show_fps={}\nshow_frame_ms={}\nshow_coords={}\nfps_cap={}\nvsync={}\nfixed_camera={}\ncamera_distance={:.2}\n",
+            "show_fps={}\nshow_frame_ms={}\nshow_coords={}\nshow_zoom={}\nfps_cap={}\nvsync={}\nfixed_camera={}\ncamera_distance={:.2}\n",
             b(self.show_fps),
             b(self.show_frame_ms),
             b(self.show_coords),
+            b(self.show_zoom),
             self.fps_cap,
             b(self.vsync),
             b(self.fixed_camera),
             self.camera_distance
         );
         let _ = std::fs::write(SETTINGS_FILE, out);
+    }
+
+    pub(crate) fn overlay_rows(&self) -> usize {
+        [
+            self.show_fps,
+            self.show_frame_ms,
+            self.show_coords,
+            self.show_zoom,
+        ]
+        .into_iter()
+        .filter(|enabled| *enabled)
+        .count()
     }
 }
 
@@ -206,6 +222,7 @@ pub(crate) fn update_overlay(
     settings: Res<Settings>,
     mut stats: ResMut<FrameStats>,
     player: Query<&Transform, With<Player>>,
+    camera: Query<&Projection, With<Camera2d>>,
     mut overlay: Query<(&mut Text, &mut Visibility), With<InfoOverlay>>,
 ) {
     stats.acc += time.delta_secs();
@@ -230,6 +247,11 @@ pub(crate) fn update_overlay(
                 "X: {:.0}  Y: {:.0}",
                 tf.translation.x, tf.translation.y
             ));
+        }
+    }
+    if settings.show_zoom {
+        if let Ok(Projection::Orthographic(projection)) = camera.single() {
+            lines.push(format!("Zoom: {:.0}%", 100.0 / projection.scale));
         }
     }
 
@@ -257,6 +279,7 @@ pub(crate) enum SettingLabel {
     Fps,
     FrameMs,
     Coords,
+    Zoom,
     Cap,
     Vsync,
     Fixed,
@@ -276,6 +299,7 @@ fn label_text(kind: SettingLabel, s: &Settings) -> String {
         SettingLabel::Fps => format!("Show FPS: {}", on_off(s.show_fps)),
         SettingLabel::FrameMs => format!("Show frame time: {}", on_off(s.show_frame_ms)),
         SettingLabel::Coords => format!("Show position: {}", on_off(s.show_coords)),
+        SettingLabel::Zoom => format!("Show zoom: {}", on_off(s.show_zoom)),
         SettingLabel::Cap => {
             if s.fps_cap == 0 {
                 "FPS limit: Unlimited".to_string()
@@ -338,7 +362,14 @@ pub(crate) fn spawn_settings_menu(
                 360.0,
                 on_toggle_frame_ms,
             );
-            setting_button(p, SettingLabel::Coords, s, &font, 360.0, on_toggle_coords);
+            p.spawn(Node {
+                column_gap: px(8),
+                ..default()
+            })
+            .with_children(|row| {
+                setting_button(row, SettingLabel::Coords, s, &font, 176.0, on_toggle_coords);
+                setting_button(row, SettingLabel::Zoom, s, &font, 176.0, on_toggle_zoom);
+            });
             slider_group(p, SettingLabel::Cap, SliderKind::Cap, s, &font);
             setting_button(p, SettingLabel::Vsync, s, &font, 360.0, on_toggle_vsync);
             setting_button(p, SettingLabel::Fixed, s, &font, 360.0, on_toggle_fixed);
@@ -454,6 +485,11 @@ fn on_toggle_frame_ms(_: On<Activate>, mut s: ResMut<Settings>) {
 
 fn on_toggle_coords(_: On<Activate>, mut s: ResMut<Settings>) {
     s.show_coords = !s.show_coords;
+    s.save();
+}
+
+fn on_toggle_zoom(_: On<Activate>, mut s: ResMut<Settings>) {
+    s.show_zoom = !s.show_zoom;
     s.save();
 }
 

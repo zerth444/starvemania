@@ -15,9 +15,17 @@ const ZOOM_SMOOTH: f32 = 9.0; // скорость плавного перехо�
 #[derive(Resource)]
 pub(crate) struct CameraZoom(pub(crate) f32);
 
-pub(crate) fn setup_camera(mut commands: Commands, player: Single<&Transform, With<Player>>) {
+pub(crate) fn setup_camera(
+    mut commands: Commands,
+    player: Single<&Transform, With<Player>>,
+    zoom: Res<CameraZoom>,
+) {
     commands.spawn((
         Camera2d,
+        Projection::Orthographic(OrthographicProjection {
+            scale: zoom.0,
+            ..OrthographicProjection::default_2d()
+        }),
         Transform::from_translation(player.translation.truncate().extend(0.0)),
     ));
 }

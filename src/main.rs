@@ -23,22 +23,19 @@ use bevy::window::WindowResolution;
 
 use berries::update_berry_bushes;
 use camera::{camera_follow, camera_zoom, setup_camera, CameraZoom};
-use campfire::{place_campfire, setup_campfire, update_campfires};
+use campfire::{place_structure, setup_campfire, update_campfires};
 use crafting::{
     advance_crafting, setup_crafting, update_craft_slot, update_crafting_progress, Crafting,
 };
 use hud::{
-    drag_ghost, reset_drag, select_slot, setup_ui, update_notice, update_slot_highlight,
-    update_stat_bars, update_ui, DragState, Notice, SelectedSlot,
+    drag_ghost, reset_drag, select_slot, setup_ui, sync_health_bar, update_notice,
+    update_slot_highlight, update_stat_bars, update_ui, DragState, Notice, SelectedSlot,
 };
 use inventory::Inventory;
 use lakes::{setup_lakes, update_splashes, water_trail};
 use menu::{spawn_main_menu, spawn_menu, toggle_menu};
 use minimap::{setup_minimap, update_minimap};
-use player::{
-    advance_swing, aim_player, animate_hands, attack_input, move_player, player_shadow_follow,
-    setup_player,
-};
+use player::{advance_swing, aim_player, animate_hands, attack_input, move_player, setup_player};
 use save::RunSaves;
 use settings::{
     apply_window_settings, limit_frame_rate, refresh_setting_labels, refresh_sliders,
@@ -111,11 +108,10 @@ fn main() {
                 advance_crafting,
                 attack_input,
                 advance_swing,
-                (update_campfires, place_campfire).chain(),
+                (update_campfires, place_structure).chain(),
                 update_berry_bushes,
                 animate_hands,
                 resource_feedback,
-                player_shadow_follow,
                 y_sort,
                 camera_follow,
                 camera_zoom,
@@ -142,7 +138,7 @@ fn main() {
             (
                 toggle_menu.before(update_survival),
                 drag_ghost,
-                update_overlay,
+                update_overlay.after(camera_zoom),
                 apply_window_settings,
             ),
         )
@@ -169,6 +165,7 @@ fn main() {
                 .chain(),
         )
         .add_systems(OnEnter(GameState::Menu), (spawn_menu, reset_drag))
+        .add_systems(OnEnter(GameState::Playing), sync_health_bar)
         .add_systems(OnEnter(GameState::Settings), spawn_settings_menu)
         .add_systems(OnExit(GameState::Settings), save_settings_on_exit)
         .run();

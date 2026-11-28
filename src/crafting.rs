@@ -3,6 +3,8 @@ use bevy::prelude::*;
 use bevy::text::{FontSize, FontSource};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+use crate::campfire::{Workbench, WORKBENCH_REACH};
+use crate::hud::icon_for;
 use crate::inventory::{Inventory, ItemKind};
 use crate::player::Player;
 use crate::settings::Settings;
@@ -21,12 +23,16 @@ struct Recipe {
     result: ItemKind,
     ingredients: &'static [(ItemKind, u32)],
     seconds: f32,
+    requires_workbench: bool,
+    upgrade_from: Option<ItemKind>,
 }
 
 const WOODEN_PICKAXE: Recipe = Recipe {
     result: ItemKind::WoodenPickaxe,
     ingredients: &[(ItemKind::Resource(ResourceKind::Tree), 20)],
     seconds: 2.0,
+    requires_workbench: false,
+    upgrade_from: None,
 };
 const CAMPFIRE: Recipe = Recipe {
     result: ItemKind::Campfire,
@@ -35,16 +41,81 @@ const CAMPFIRE: Recipe = Recipe {
         (ItemKind::Resource(ResourceKind::Rock), 5),
     ],
     seconds: 2.0,
+    requires_workbench: false,
+    upgrade_from: None,
 };
-const RECIPES: [Recipe; 2] = [WOODEN_PICKAXE, CAMPFIRE];
+const WORKBENCH: Recipe = Recipe {
+    result: ItemKind::Workbench,
+    ingredients: &[
+        (ItemKind::Resource(ResourceKind::Tree), 40),
+        (ItemKind::Resource(ResourceKind::Rock), 10),
+    ],
+    seconds: 5.0,
+    requires_workbench: false,
+    upgrade_from: None,
+};
+const STONE_PICKAXE: Recipe = Recipe {
+    result: ItemKind::StonePickaxe,
+    ingredients: &[
+        (ItemKind::Resource(ResourceKind::Tree), 40),
+        (ItemKind::Resource(ResourceKind::Rock), 20),
+    ],
+    seconds: 8.0,
+    requires_workbench: true,
+    upgrade_from: Some(ItemKind::WoodenPickaxe),
+};
+const GOLDEN_PICKAXE: Recipe = Recipe {
+    result: ItemKind::GoldenPickaxe,
+    ingredients: &[
+        (ItemKind::Resource(ResourceKind::Tree), 60),
+        (ItemKind::Resource(ResourceKind::Rock), 40),
+        (ItemKind::Resource(ResourceKind::Gold), 20),
+    ],
+    seconds: 11.0,
+    requires_workbench: true,
+    upgrade_from: Some(ItemKind::StonePickaxe),
+};
+const RECIPES: [Recipe; 5] = [
+    WOODEN_PICKAXE,
+    CAMPFIRE,
+    WORKBENCH,
+    STONE_PICKAXE,
+    GOLDEN_PICKAXE,
+];
 
 impl Recipe {
+    fn already_owned(&self, inventory: &Inventory) -> bool {
+        !self.result.stackable()
+            && inventory.slots.iter().flatten().any(|stack| {
+                stack.kind == self.result
+                    || matches!(
+                        (self.result, stack.kind),
+                        (
+                            ItemKind::WoodenPickaxe,
+                            ItemKind::StonePickaxe | ItemKind::GoldenPickaxe
+                        ) | (ItemKind::StonePickaxe, ItemKind::GoldenPickaxe)
+                    )
+            })
+    }
+
     fn output(&self, inventory: &Inventory) -> Option<Inventory> {
+        if self.already_owned(inventory) {
+            return None;
+        }
         let mut updated = inventory.clone();
         for &(ingredient, amount) in self.ingredients {
             if !updated.take(ingredient, amount) {
                 return None;
             }
+        }
+        if let Some(previous) = self.upgrade_from {
+            let pickaxe = updated
+                .slots
+                .iter_mut()
+                .flatten()
+                .find(|stack| stack.kind == previous)?;
+            pickaxe.kind = self.result;
+            return Some(updated);
         }
         updated.add(self.result, 1).then_some(updated)
     }
@@ -53,11 +124,19 @@ impl Recipe {
 #[derive(Resource, Default)]
 pub(crate) struct Crafting {
     timer: Option<(usize, Timer)>,
+    near_workbench: bool,
 }
 
 impl Crafting {
+    pub(crate) fn is_active(&self) -> bool {
+        self.timer.is_some()
+    }
+
     fn slot_visible(&self, recipe: usize, inventory: &Inventory) -> bool {
-        has_unique_result(recipe, inventory)
+        if RECIPES[recipe].requires_workbench && !self.near_workbench {
+            return false;
+        }
+        RECIPES[recipe].already_owned(inventory)
             || self
                 .timer
                 .as_ref()
@@ -83,7 +162,10 @@ impl Crafting {
 
     fn start(&mut self, index: usize, inventory: &Inventory) {
         let recipe = &RECIPES[index];
-        if self.timer.is_none() && recipe.output(inventory).is_some() {
+        if self.timer.is_none()
+            && (!recipe.requires_workbench || self.near_workbench)
+            && recipe.output(inventory).is_some()
+        {
             self.timer = Some((index, Timer::from_seconds(recipe.seconds, TimerMode::Once)));
         }
     }
@@ -102,21 +184,11 @@ impl Crafting {
     }
 }
 
-fn has_unique_result(recipe: usize, inventory: &Inventory) -> bool {
-    let result = RECIPES[recipe].result;
-    !result.stackable()
-        && inventory
-            .slots
-            .iter()
-            .flatten()
-            .any(|stack| stack.kind == result)
-}
-
 fn slot_top(settings: &Settings, recipe: usize) -> f32 {
-    let start = if settings.show_fps || settings.show_frame_ms || settings.show_coords {
-        88.0
-    } else {
-        8.0
+    let start = match settings.overlay_rows() {
+        0 => 8.0,
+        4 => 110.0,
+        _ => 88.0,
     };
     start + recipe as f32 * SLOT_STEP
 }
@@ -136,7 +208,8 @@ pub(crate) fn setup_crafting(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
-    for (index, icon) in [&hud.wooden_pickaxe, &hud.campfire].into_iter().enumerate() {
+    for (index, recipe) in RECIPES.iter().enumerate() {
+        let icon = icon_for(&hud, recipe.result);
         commands
             .spawn((
                 CraftSlot(index),
@@ -167,7 +240,7 @@ pub(crate) fn setup_crafting(
                         height: px(43),
                         ..default()
                     },
-                    ImageNode::new(icon.clone()),
+                    ImageNode::new(icon),
                     Pickable::IGNORE,
                 ));
                 if index == 0 {
@@ -231,7 +304,13 @@ pub(crate) fn advance_crafting(
     time: Res<Time>,
     mut inventory: ResMut<Inventory>,
     mut crafting: ResMut<Crafting>,
+    player: Single<&Transform, With<Player>>,
+    benches: Query<&Transform, With<Workbench>>,
 ) {
+    let pos = player.translation.truncate();
+    crafting.near_workbench = benches.iter().any(|bench| {
+        pos.distance_squared(bench.translation.truncate()) <= WORKBENCH_REACH * WORKBENCH_REACH
+    });
     if crafting.timer.is_some() {
         crafting.tick(time.delta(), &mut inventory);
     }
@@ -263,7 +342,7 @@ pub(crate) fn update_craft_slot(
         if slot.top != top {
             slot.top = top;
         }
-        let owned = has_unique_result(recipe.0, &inventory);
+        let owned = RECIPES[recipe.0].already_owned(&inventory);
         background.set_if_neq(BackgroundColor(if owned {
             Color::srgba(0.08, 0.14, 0.12, 0.84)
         } else {
@@ -276,7 +355,7 @@ pub(crate) fn update_craft_slot(
         });
     }
     for (recipe, mut icon) in &mut icons {
-        icon.color = if has_unique_result(recipe.0, &inventory) {
+        icon.color = if RECIPES[recipe.0].already_owned(&inventory) {
             Color::srgba(0.62, 0.65, 0.62, 0.48)
         } else {
             Color::WHITE
@@ -323,6 +402,58 @@ mod tests {
     use super::*;
     use crate::inventory::Stack;
     use std::time::Duration;
+
+    #[test]
+    fn craft_started_at_a_workbench_finishes_after_leaving() {
+        let mut inventory = Inventory::default();
+        assert!(inventory.add(ResourceKind::Tree, 40));
+        assert!(inventory.add(ResourceKind::Rock, 20));
+        assert!(STONE_PICKAXE.output(&inventory).is_none());
+        inventory.slots[7] = Some(Stack {
+            kind: ItemKind::WoodenPickaxe,
+            n: 1,
+        });
+        let mut crafting = Crafting::default();
+        let recipe = 3;
+        assert!(!crafting.slot_visible(recipe, &inventory));
+        crafting.start(recipe, &inventory);
+        assert!(crafting.timer.is_none());
+
+        crafting.near_workbench = true;
+        assert!(crafting.slot_visible(recipe, &inventory));
+        crafting.start(recipe, &inventory);
+        crafting.tick(Duration::from_secs(5), &mut inventory);
+        assert!(crafting.timer.is_some());
+        assert!(inventory.slots[7].is_some_and(|stack| stack.kind == ItemKind::WoodenPickaxe));
+        crafting.near_workbench = false;
+        crafting.tick(Duration::from_secs(3), &mut inventory);
+        assert!(crafting.timer.is_none());
+        let stacks: Vec<_> = inventory.slots.iter().flatten().collect();
+        assert_eq!(stacks.len(), 1);
+        assert!(stacks[0].kind == ItemKind::StonePickaxe && stacks[0].n == 1);
+        assert!(inventory.slots[7].is_some_and(|stack| stack.kind == ItemKind::StonePickaxe));
+        assert!(inventory.add(ResourceKind::Tree, 20));
+        assert!(WOODEN_PICKAXE.output(&inventory).is_none());
+    }
+
+    #[test]
+    fn golden_pickaxe_uses_all_three_materials() {
+        let mut inventory = Inventory::default();
+        assert!(inventory.add(ResourceKind::Tree, 60));
+        assert!(inventory.add(ResourceKind::Rock, 40));
+        assert!(inventory.add(ResourceKind::Gold, 19));
+        inventory.slots[8] = Some(Stack {
+            kind: ItemKind::StonePickaxe,
+            n: 1,
+        });
+        assert!(GOLDEN_PICKAXE.output(&inventory).is_none());
+        assert!(inventory.add(ResourceKind::Gold, 1));
+        let crafted = GOLDEN_PICKAXE.output(&inventory).unwrap();
+        let stacks: Vec<_> = crafted.slots.iter().flatten().collect();
+        assert_eq!(stacks.len(), 1);
+        assert!(stacks[0].kind == ItemKind::GoldenPickaxe && stacks[0].n == 1);
+        assert!(crafted.slots[8].is_some_and(|stack| stack.kind == ItemKind::GoldenPickaxe));
+    }
 
     #[test]
     fn campfire_consumes_both_ingredients_and_stacks() {

@@ -5,9 +5,16 @@ use std::io::{self, Write};
 
 use crate::inventory::{Inventory, ItemKind, Stack, HOTBAR_SLOTS};
 use crate::survival::{Stats, MAX_STAT};
-use crate::world::ResourceKind;
+use crate::world::{ResourceKind, WORLD_HALF};
 
 const SAVE_FILE: &str = "starvemania_save.txt";
+
+pub(crate) struct SavedGame {
+    pub(crate) inventory: Inventory,
+    pub(crate) player_position: Vec2,
+    pub(crate) stats: Stats,
+    pub(crate) workbenches: Vec<Vec2>,
+}
 
 #[derive(Resource)]
 pub(crate) struct RunSaves {
@@ -42,21 +49,43 @@ impl RunSaves {
         Ok(())
     }
 
-    pub(crate) fn save(&self, inv: &Inventory, pos: Vec2, stats: &Stats) -> io::Result<()> {
+    pub(crate) fn save(
+        &self,
+        inv: &Inventory,
+        pos: Vec2,
+        stats: &Stats,
+        workbenches: impl Iterator<Item = Vec2>,
+    ) -> io::Result<()> {
         let mut text = format!("run={}\n", self.current);
         text.push_str(&format_save(inv, pos, stats));
+        for bench in workbenches {
+            text.push_str(&format!("bench={},{}\n", bench.x, bench.y));
+        }
         std::fs::write(SAVE_FILE, text)
     }
 
-    pub(crate) fn load(&mut self) -> Option<(Inventory, Vec2, Stats)> {
+    pub(crate) fn load(&mut self) -> Option<SavedGame> {
         let text = std::fs::read_to_string(SAVE_FILE).ok()?;
         let id = saved_run_id(&text);
         if self.ended.contains(&id) {
             return None;
         }
-        let data = parse_save(&text)?;
+        let (inventory, player_position, stats) = parse_save(&text)?;
         self.current = id;
-        Some(data)
+        let workbenches = text
+            .lines()
+            .filter_map(|line| {
+                let (x, y) = line.strip_prefix("bench=")?.split_once(',')?;
+                let pos = Vec2::new(x.parse().ok()?, y.parse().ok()?);
+                (pos.is_finite() && pos.abs().max_element() <= WORLD_HALF).then_some(pos)
+            })
+            .collect();
+        Some(SavedGame {
+            inventory,
+            player_position,
+            stats,
+            workbenches,
+        })
     }
 }
 
@@ -77,7 +106,10 @@ fn kind_name(k: ItemKind) -> &'static str {
         ItemKind::Resource(ResourceKind::Gold) => "gold",
         ItemKind::Resource(ResourceKind::Berry) => "berry",
         ItemKind::WoodenPickaxe => "wooden_pickaxe",
+        ItemKind::StonePickaxe => "stone_pickaxe",
+        ItemKind::GoldenPickaxe => "golden_pickaxe",
         ItemKind::Campfire => "campfire",
+        ItemKind::Workbench => "workbench",
     }
 }
 
@@ -88,7 +120,10 @@ fn kind_from(name: &str) -> Option<ItemKind> {
         "gold" => Some(ResourceKind::Gold.into()),
         "berry" => Some(ResourceKind::Berry.into()),
         "wooden_pickaxe" => Some(ItemKind::WoodenPickaxe),
+        "stone_pickaxe" => Some(ItemKind::StonePickaxe),
+        "golden_pickaxe" => Some(ItemKind::GoldenPickaxe),
         "campfire" => Some(ItemKind::Campfire),
+        "workbench" => Some(ItemKind::Workbench),
         _ => None,
     }
 }

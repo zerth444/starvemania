@@ -4,12 +4,13 @@ use bevy::prelude::*;
 use bevy::text::{Font, FontSize, FontSource};
 use bevy::ui_widgets::{Activate, Button as UiButton};
 
+use crate::campfire::Workbench;
 use crate::inventory::Inventory;
 use crate::player::{Player, PLAYER_R};
 use crate::save::RunSaves;
 use crate::settings::SettingsReturn;
 use crate::survival::{RunEnded, Stats};
-use crate::visuals::HUD_FONT;
+use crate::visuals::{Hud, HUD_FONT};
 use crate::world::WORLD_HALF;
 use crate::GameState;
 
@@ -221,6 +222,7 @@ fn on_to_main_menu(_: On<Activate>, mut next: ResMut<NextState<GameState>>) {
 /// «Load game» в главном меню: загрузить сохранение и сразу начать игру.
 fn on_main_load(
     _: On<Activate>,
+    mut commands: Commands,
     mut inv: ResMut<Inventory>,
     mut crafting: ResMut<crate::crafting::Crafting>,
     mut stats: ResMut<Stats>,
@@ -228,16 +230,21 @@ fn on_main_load(
     mut player: Single<&mut Transform, With<Player>>,
     mut next: ResMut<NextState<GameState>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
+    benches: Query<Entity, With<Workbench>>,
+    hud: Res<Hud>,
 ) {
     match saves.load() {
-        Some((loaded, pos, loaded_stats)) => {
-            *inv = loaded;
+        Some(loaded) => {
+            *inv = loaded.inventory;
             *crafting = Default::default();
-            *stats = loaded_stats;
+            *stats = loaded.stats;
             let lim = WORLD_HALF - PLAYER_R - 8.0;
-            let p = pos.clamp(Vec2::splat(-lim), Vec2::splat(lim));
+            let p = loaded
+                .player_position
+                .clamp(Vec2::splat(-lim), Vec2::splat(lim));
             player.translation.x = p.x;
             player.translation.y = p.y;
+            restore_workbenches(&mut commands, &benches, &hud, loaded.workbenches);
             next.set(GameState::Playing);
         }
         None => {
@@ -254,9 +261,15 @@ fn on_save(
     stats: Res<Stats>,
     saves: Res<RunSaves>,
     player: Single<&Transform, With<Player>>,
+    benches: Query<&Transform, With<Workbench>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
 ) {
-    let msg = match saves.save(&inv, player.translation.truncate(), &stats) {
+    let msg = match saves.save(
+        &inv,
+        player.translation.truncate(),
+        &stats,
+        benches.iter().map(|bench| bench.translation.truncate()),
+    ) {
         Ok(_) => "Saved!",
         Err(_) => "Save failed (IO error)",
     };
@@ -267,22 +280,28 @@ fn on_save(
 
 fn on_load(
     _: On<Activate>,
+    mut commands: Commands,
     mut inv: ResMut<Inventory>,
     mut crafting: ResMut<crate::crafting::Crafting>,
     mut stats: ResMut<Stats>,
     mut saves: ResMut<RunSaves>,
     mut player: Single<&mut Transform, With<Player>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
+    benches: Query<Entity, With<Workbench>>,
+    hud: Res<Hud>,
 ) {
     match saves.load() {
-        Some((loaded, pos, loaded_stats)) => {
-            *inv = loaded;
+        Some(loaded) => {
+            *inv = loaded.inventory;
             *crafting = Default::default();
-            *stats = loaded_stats;
+            *stats = loaded.stats;
             let lim = WORLD_HALF - PLAYER_R - 8.0;
-            let p = pos.clamp(Vec2::splat(-lim), Vec2::splat(lim));
+            let p = loaded
+                .player_position
+                .clamp(Vec2::splat(-lim), Vec2::splat(lim));
             player.translation.x = p.x;
             player.translation.y = p.y;
+            restore_workbenches(&mut commands, &benches, &hud, loaded.workbenches);
             if let Ok(mut t) = status.single_mut() {
                 **t = "Loaded!".to_string();
             }
@@ -292,6 +311,20 @@ fn on_load(
                 **t = "No save found".to_string();
             }
         }
+    }
+}
+
+fn restore_workbenches(
+    commands: &mut Commands,
+    benches: &Query<Entity, With<Workbench>>,
+    hud: &Hud,
+    positions: Vec<Vec2>,
+) {
+    for entity in benches {
+        commands.entity(entity).despawn();
+    }
+    for position in positions {
+        Workbench::spawn(commands, position, hud.workbench.clone());
     }
 }
 

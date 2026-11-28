@@ -7,7 +7,7 @@ use std::hash::{BuildHasher, RandomState};
 use crate::berries::BerryBush;
 use crate::crafting::Crafting;
 use crate::hud::{cursor_over_hotbar, DragState, Notice, SelectedSlot};
-use crate::inventory::Inventory;
+use crate::inventory::{Inventory, ItemKind};
 use crate::lakes::{Lakes, WATER_SPEED_MUL};
 use crate::settings::Settings;
 use crate::visuals::{Hud, Shared};
@@ -34,15 +34,13 @@ const AIM_CONE: f32 = 0.6; // полу-угол конуса удара (рад,
 
 #[derive(Component)]
 pub(crate) struct Player;
-#[derive(Component)]
-pub(crate) struct PlayerShadow;
 
 #[derive(Clone, Copy)]
 struct Swing {
     t: f32,
     hit_done: bool,
     hand: f32,
-    pickaxe: bool,
+    pickaxe: Option<ItemKind>,
 }
 
 #[derive(Component)]
@@ -197,17 +195,6 @@ pub(crate) fn setup_player(
                 });
             }
         });
-
-    commands.spawn((
-        PlayerShadow,
-        Mesh2d(sh.circle.clone()),
-        MeshMaterial2d(sh.shadow.clone()),
-        Transform {
-            translation: (pos - Vec2::Y * 14.0).extend(0.5),
-            scale: Vec3::new(28.0, 12.0, 1.0),
-            ..default()
-        },
-    ));
 }
 
 pub(crate) fn aim_player(
@@ -290,14 +277,24 @@ pub(crate) fn attack_input(
     mut atk: Single<&mut AttackState, With<Player>>,
 ) {
     atk.cooldown = (atk.cooldown - time.delta_secs()).max(0.0);
+    if crafting.is_active() {
+        atk.swing = None;
+        return;
+    }
     let blocked = drag.from.is_some()
-        || selected.holds_campfire(&inventory)
+        || selected
+            .item(&inventory)
+            .is_some_and(ItemKind::is_placeable)
         || cursor_over_hotbar(&window)
         || crafting.blocks_attack(&window, &inventory, &settings);
     if !blocked && mouse.pressed(MouseButton::Left) && atk.cooldown <= 0.0 && atk.swing.is_none() {
-        let pickaxe = selected.holds_pickaxe(&inventory);
-        let hand = if pickaxe { PICKAXE_HAND } else { atk.next_hand };
-        if !pickaxe {
+        let pickaxe = selected.pickaxe(&inventory);
+        let hand = if pickaxe.is_some() {
+            PICKAXE_HAND
+        } else {
+            atk.next_hand
+        };
+        if pickaxe.is_none() {
             atk.next_hand = -atk.next_hand;
         }
         atk.swing = Some(Swing {
@@ -339,6 +336,12 @@ pub(crate) fn advance_swing(
 
         // Один взмах задевает каждый ресурс в конусе перед игроком.
         let facing = (p_tf.rotation * Vec3::X).truncate().normalize_or_zero();
+        let (wood, stone, gold) = match swing.pickaxe {
+            Some(ItemKind::GoldenPickaxe) => (6, 3, 2),
+            Some(ItemKind::StonePickaxe) => (4, 2, 1),
+            Some(ItemKind::WoodenPickaxe) => (2, 1, 0),
+            _ => (WOOD_PER_HIT, 0, 0),
+        };
         for (tf, res, mut fb, col, bush) in &mut resources {
             let to = tf.translation.truncate() - p_pos;
             let d = to.length();
@@ -354,14 +357,15 @@ pub(crate) fn advance_swing(
 
             let (shake, pulse) = match res.kind {
                 ResourceKind::Tree => {
-                    inv.add(
-                        ResourceKind::Tree,
-                        if swing.pickaxe { 2 } else { WOOD_PER_HIT },
-                    );
+                    inv.add(ResourceKind::Tree, wood);
                     (1.0, 1.0)
                 }
-                ResourceKind::Rock if swing.pickaxe => {
-                    inv.add(ResourceKind::Rock, 1);
+                ResourceKind::Rock if stone > 0 => {
+                    inv.add(ResourceKind::Rock, stone);
+                    (0.8, 0.75)
+                }
+                ResourceKind::Gold if gold > 0 => {
+                    inv.add(ResourceKind::Gold, gold);
                     (0.8, 0.75)
                 }
                 ResourceKind::Rock | ResourceKind::Gold => {
@@ -386,17 +390,29 @@ pub(crate) fn animate_hands(
     atk: Single<&AttackState, With<Player>>,
     inv: Res<Inventory>,
     selected: Res<SelectedSlot>,
-    mut pickaxe_visibility: Single<&mut Visibility, With<HeldPickaxe>>,
+    held_pickaxe: Single<(&mut Visibility, &mut Sprite), With<HeldPickaxe>>,
+    hud: Res<Hud>,
     mut hands: Query<(&Hand, &mut Transform), Without<Player>>,
 ) {
-    let using_pickaxe = atk
+    let pickaxe = atk
         .swing
-        .map_or_else(|| selected.holds_pickaxe(&inv), |swing| swing.pickaxe);
-    pickaxe_visibility.set_if_neq(if using_pickaxe {
+        .map_or_else(|| selected.pickaxe(&inv), |swing| swing.pickaxe);
+    let (mut pickaxe_visibility, mut sprite) = held_pickaxe.into_inner();
+    pickaxe_visibility.set_if_neq(if pickaxe.is_some() {
         Visibility::Inherited
     } else {
         Visibility::Hidden
     });
+    if let Some(pickaxe) = pickaxe {
+        let image = match pickaxe {
+            ItemKind::StonePickaxe => &hud.held_stone_pickaxe,
+            ItemKind::GoldenPickaxe => &hud.held_golden_pickaxe,
+            _ => &hud.held_wooden_pickaxe,
+        };
+        if sprite.image != *image {
+            sprite.image = image.clone();
+        }
+    }
 
     let bob = (time.elapsed_secs() * 3.0).sin() * 1.5;
     for (hand, mut tf) in &mut hands {
@@ -415,13 +431,6 @@ pub(crate) fn animate_hands(
     }
 }
 
-pub(crate) fn player_shadow_follow(
-    player: Single<&Transform, With<Player>>,
-    mut shadow: Single<&mut Transform, (With<PlayerShadow>, Without<Player>)>,
-) {
-    shadow.translation = Vec3::new(player.translation.x, player.translation.y - 14.0, 0.5);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,7 +446,7 @@ mod tests {
                 1.0,
                 2,
                 0,
-                false,
+                None,
             ),
             (
                 ResourceKind::Rock,
@@ -446,7 +455,7 @@ mod tests {
                 0.5,
                 1,
                 0,
-                false,
+                None,
             ),
             (
                 ResourceKind::Berry,
@@ -455,7 +464,7 @@ mod tests {
                 0.55,
                 1,
                 1,
-                false,
+                None,
             ),
             (
                 ResourceKind::Rock,
@@ -464,12 +473,52 @@ mod tests {
                 0.8,
                 2,
                 0,
-                true,
+                Some(ItemKind::WoodenPickaxe),
+            ),
+            (
+                ResourceKind::Rock,
+                Vec3::new(54.0, -42.0, 0.0),
+                32.0,
+                0.8,
+                4,
+                0,
+                Some(ItemKind::StonePickaxe),
+            ),
+            (
+                ResourceKind::Gold,
+                Vec3::new(54.0, -42.0, 0.0),
+                32.0,
+                0.8,
+                4,
+                0,
+                Some(ItemKind::StonePickaxe),
+            ),
+            (
+                ResourceKind::Rock,
+                Vec3::new(54.0, -42.0, 0.0),
+                32.0,
+                0.8,
+                6,
+                0,
+                Some(ItemKind::GoldenPickaxe),
+            ),
+            (
+                ResourceKind::Gold,
+                Vec3::new(54.0, -42.0, 0.0),
+                32.0,
+                0.8,
+                6,
+                0,
+                Some(ItemKind::GoldenPickaxe),
             ),
         ] {
             let mut world = World::new();
             let mut time = Time::<()>::default();
-            time.advance_by(Duration::from_millis(if pickaxe { 230 } else { 170 }));
+            time.advance_by(Duration::from_millis(if pickaxe.is_some() {
+                230
+            } else {
+                170
+            }));
             world.insert_resource(time);
             world.init_resource::<Inventory>();
             world.init_resource::<Notice>();
@@ -525,7 +574,19 @@ mod tests {
             };
             assert_eq!(amount(ResourceKind::Tree), wood);
             assert_eq!(amount(ResourceKind::Berry), berries);
-            assert_eq!(amount(ResourceKind::Rock), u32::from(pickaxe));
+            let expected_rock = match (second_kind, pickaxe) {
+                (ResourceKind::Rock, Some(ItemKind::GoldenPickaxe)) => 3,
+                (ResourceKind::Rock, Some(ItemKind::StonePickaxe)) => 2,
+                (ResourceKind::Rock, Some(ItemKind::WoodenPickaxe)) => 1,
+                _ => 0,
+            };
+            assert_eq!(amount(ResourceKind::Rock), expected_rock);
+            let expected_gold = match (second_kind, pickaxe) {
+                (ResourceKind::Gold, Some(ItemKind::GoldenPickaxe)) => 2,
+                (ResourceKind::Gold, Some(ItemKind::StonePickaxe)) => 1,
+                _ => 0,
+            };
+            assert_eq!(amount(ResourceKind::Gold), expected_gold);
         }
     }
 }

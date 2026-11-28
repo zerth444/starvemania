@@ -1,3 +1,4 @@
+use bevy::color::Mix;
 use bevy::input::mouse::MouseWheel;
 use bevy::picking::events::{
     PointerClick, PointerDragDrop, PointerDragEnd, PointerDragStart, PointerPress,
@@ -7,12 +8,12 @@ use bevy::picking::Pickable;
 use bevy::prelude::*;
 use bevy::text::{Font, FontSize, FontSource};
 
-use crate::campfire::CampfirePreview;
+use crate::campfire::PlacementPreview;
 use crate::inventory::{Inventory, ItemKind, HOTBAR_SLOTS};
 use crate::survival::{StatKind, Stats};
 use crate::visuals::{
-    Hud, StatArt, STAT_BAR_H, STAT_BAR_W, STAT_FILL_H, STAT_FILL_LEFT, STAT_FILL_TOP,
-    STAT_ICON_SIZE, STAT_TRACK_LEFT,
+    Hud, Shared, StatArt, COL_BODY, STAT_BAR_H, STAT_BAR_W, STAT_FILL_H, STAT_FILL_LEFT,
+    STAT_FILL_TOP, STAT_ICON_SIZE, STAT_TRACK_LEFT,
 };
 use crate::world::ResourceKind;
 use crate::GameState;
@@ -71,7 +72,11 @@ impl StatFill {
     }
 
     fn advance(&mut self, value: f32, dt: f32) -> f32 {
-        let target = stat_display_level(value);
+        let target = if self.kind == StatKind::Health {
+            value
+        } else {
+            stat_display_level(value)
+        };
         if target != self.target {
             self.start = self.displayed();
             self.target = target;
@@ -85,6 +90,19 @@ impl StatFill {
         let t = self.elapsed / STAT_ANIMATION_SECS;
         let eased = t * t * t * (t * (6.0 * t - 15.0) + 10.0);
         self.start + (self.target - self.start) * eased
+    }
+
+    fn health_tint(&self) -> Color {
+        if self.elapsed >= STAT_ANIMATION_SECS || self.start == self.target {
+            return COL_BODY;
+        }
+        let color = if self.target < self.start {
+            Color::srgb(1.0, 0.24, 0.22)
+        } else {
+            Color::srgb(0.35, 0.94, 0.43)
+        };
+        let phase = self.elapsed / STAT_ANIMATION_SECS;
+        COL_BODY.mix(&color, (phase * std::f32::consts::PI).sin() * 0.85)
     }
 }
 
@@ -133,23 +151,31 @@ impl Notice {
 pub(crate) struct SelectedSlot(pub(crate) usize);
 
 impl SelectedSlot {
-    pub(crate) fn holds_campfire(&self, inventory: &Inventory) -> bool {
-        inventory.slots[self.0].is_some_and(|stack| stack.kind == ItemKind::Campfire)
+    pub(crate) fn item(&self, inventory: &Inventory) -> Option<ItemKind> {
+        inventory.slots[self.0].map(|stack| stack.kind)
     }
 
-    pub(crate) fn holds_pickaxe(&self, inventory: &Inventory) -> bool {
-        inventory.slots[self.0].is_some_and(|stack| stack.kind == ItemKind::WoodenPickaxe)
+    pub(crate) fn pickaxe(&self, inventory: &Inventory) -> Option<ItemKind> {
+        self.item(inventory).filter(|kind| {
+            matches!(
+                kind,
+                ItemKind::WoodenPickaxe | ItemKind::StonePickaxe | ItemKind::GoldenPickaxe
+            )
+        })
     }
 }
 
-fn icon_for(hud: &Hud, kind: ItemKind) -> Handle<Image> {
+pub(crate) fn icon_for(hud: &Hud, kind: ItemKind) -> Handle<Image> {
     match kind {
         ItemKind::Resource(ResourceKind::Tree) => hud.wood.clone(),
         ItemKind::Resource(ResourceKind::Rock) => hud.stone.clone(),
         ItemKind::Resource(ResourceKind::Gold) => hud.gold.clone(),
         ItemKind::Resource(ResourceKind::Berry) => hud.berry.clone(),
         ItemKind::WoodenPickaxe => hud.wooden_pickaxe.clone(),
+        ItemKind::StonePickaxe => hud.stone_pickaxe.clone(),
+        ItemKind::GoldenPickaxe => hud.golden_pickaxe.clone(),
         ItemKind::Campfire => hud.campfire.clone(),
+        ItemKind::Workbench => hud.workbench.clone(),
     }
 }
 
@@ -482,7 +508,7 @@ fn on_slot_click(
     mut stats: ResMut<Stats>,
     mut selected: ResMut<SelectedSlot>,
     mut commands: Commands,
-    previews: Query<(), With<CampfirePreview>>,
+    previews: Query<(), With<PlacementPreview>>,
 ) {
     if ev.button != PointerButton::Primary
         || drag.from.is_some()
@@ -494,10 +520,10 @@ fn on_slot_click(
         if inv.slots[slot.0].is_some_and(|stack| stack.kind == ResourceKind::Berry.into()) {
             inv.take_one(slot.0);
             stats.eat_berry();
-        } else if inv.slots[slot.0].is_some_and(|stack| stack.kind == ItemKind::Campfire) {
+        } else if inv.slots[slot.0].is_some_and(|stack| stack.kind.is_placeable()) {
             selected.0 = slot.0;
             if previews.is_empty() {
-                CampfirePreview::begin(&mut commands);
+                PlacementPreview::begin(&mut commands);
             }
         }
     }
@@ -668,12 +694,37 @@ pub(crate) fn update_stat_bars(
     time: Res<Time>,
     stats: Res<Stats>,
     mut fills: Query<(&mut StatFill, &mut Node)>,
+    shared: Res<Shared>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
     for (mut fill, mut node) in &mut fills {
         let value = stats.get(fill.kind);
         let width = percent(fill.advance(value, time.delta_secs()));
         if node.width != width {
             node.width = width;
+        }
+        if fill.kind == StatKind::Health {
+            let tint = fill.health_tint();
+            for handle in [&shared.body, &shared.hand] {
+                if materials
+                    .get(handle)
+                    .is_some_and(|material| material.color != tint)
+                {
+                    if let Some(mut material) = materials.get_mut(handle) {
+                        material.color = tint;
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn sync_health_bar(stats: Res<Stats>, mut fills: Query<&mut StatFill>) {
+    for mut fill in &mut fills {
+        if fill.kind == StatKind::Health {
+            fill.start = stats.health;
+            fill.target = stats.health;
+            fill.elapsed = STAT_ANIMATION_SECS;
         }
     }
 }
@@ -744,7 +795,9 @@ mod tests {
 
         let inventory = world.resource::<Inventory>();
         assert!(inventory.slots[1].is_none());
-        assert!(world.resource::<SelectedSlot>().holds_pickaxe(inventory));
+        assert!(
+            world.resource::<SelectedSlot>().pickaxe(inventory) == Some(ItemKind::WoodenPickaxe)
+        );
         assert!(world.resource::<Stats>().hunger > 50.0);
 
         let campfire_slot = world.spawn(Slot(2)).observe(on_slot_click).id();
@@ -760,9 +813,9 @@ mod tests {
             world.flush();
         }
         let inventory = world.resource::<Inventory>();
-        assert!(world.resource::<SelectedSlot>().holds_campfire(inventory));
+        assert!(world.resource::<SelectedSlot>().item(inventory) == Some(ItemKind::Campfire));
         assert_eq!(inventory.slots[2].unwrap().n, 1);
-        assert_eq!(world.query::<&CampfirePreview>().iter(&world).count(), 1);
+        assert_eq!(world.query::<&PlacementPreview>().iter(&world).count(), 1);
     }
 
     #[test]
