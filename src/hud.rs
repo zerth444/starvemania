@@ -7,7 +7,7 @@ use bevy::picking::Pickable;
 use bevy::prelude::*;
 use bevy::text::{Font, FontSize, FontSource};
 
-use crate::inventory::{Inventory, HOTBAR_SLOTS};
+use crate::inventory::{Inventory, ItemKind, HOTBAR_SLOTS};
 use crate::survival::{StatKind, Stats};
 use crate::visuals::{
     Hud, StatArt, STAT_BAR_H, STAT_BAR_W, STAT_FILL_H, STAT_FILL_LEFT, STAT_FILL_TOP,
@@ -131,11 +131,19 @@ impl Notice {
 #[derive(Resource, Default)]
 pub(crate) struct SelectedSlot(usize);
 
-fn icon_for(hud: &Hud, kind: ResourceKind) -> Handle<Image> {
+impl SelectedSlot {
+    pub(crate) fn holds_pickaxe(&self, inventory: &Inventory) -> bool {
+        inventory.slots[self.0].is_some_and(|stack| stack.kind == ItemKind::WoodenPickaxe)
+    }
+}
+
+fn icon_for(hud: &Hud, kind: ItemKind) -> Handle<Image> {
     match kind {
-        ResourceKind::Tree => hud.wood.clone(),
-        ResourceKind::Rock => hud.stone.clone(),
-        ResourceKind::Berry => hud.berry.clone(),
+        ItemKind::Resource(ResourceKind::Tree) => hud.wood.clone(),
+        ItemKind::Resource(ResourceKind::Rock) => hud.stone.clone(),
+        ItemKind::Resource(ResourceKind::Gold) => hud.gold.clone(),
+        ItemKind::Resource(ResourceKind::Berry) => hud.berry.clone(),
+        ItemKind::WoodenPickaxe => hud.wooden_pickaxe.clone(),
     }
 }
 
@@ -466,7 +474,7 @@ fn on_slot_click(
         return;
     }
     if let Ok(slot) = slots.get(ev.entity) {
-        if inv.slots[slot.0].is_some_and(|stack| stack.kind == ResourceKind::Berry) {
+        if inv.slots[slot.0].is_some_and(|stack| stack.kind == ResourceKind::Berry.into()) {
             inv.take_one(slot.0);
             stats.eat_berry();
         }
@@ -690,8 +698,8 @@ pub(crate) fn update_ui(
     }
     for (cnt, mut text) in &mut counts {
         **text = match inv.slots[cnt.0] {
-            Some(st) => format!("x{}", st.n),
-            None => String::new(),
+            Some(st) if st.kind.stackable() => format!("x{}", st.n),
+            _ => String::new(),
         };
     }
 }

@@ -93,7 +93,7 @@ mod tests {
         };
         let mut inventory = Inventory {
             slots: [Some(Stack {
-                kind: ResourceKind::Tree,
+                kind: ResourceKind::Tree.into(),
                 n: 1,
             }); HOTBAR_SLOTS],
         };

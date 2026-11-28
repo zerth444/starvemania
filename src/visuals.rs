@@ -16,6 +16,9 @@ const COL_TREE_HIGHLIGHT: Color = Color::srgba(0.67, 0.83, 0.49, 0.17);
 const COL_TREE_WOOD: Color = Color::srgb(0.39, 0.27, 0.17);
 const COL_STONE: Color = Color::srgb(0.93, 0.94, 0.95);
 const COL_STONE_OUTLINE: Color = Color::srgb(0.74, 0.77, 0.80);
+const GOLD_OUTLINE: [u8; 3] = [92, 77, 40];
+const GOLD_BODY: [u8; 3] = [155, 130, 52];
+const GOLD_FACET: [u8; 3] = [210, 187, 82];
 const COL_BODY: Color = Color::srgb(0.82, 0.92, 0.94);
 const COL_BODY_OUTLINE: Color = Color::srgb(0.22, 0.48, 0.50);
 const COL_EYE: Color = Color::srgb(0.07, 0.07, 0.09);
@@ -24,6 +27,8 @@ const COL_EYE: Color = Color::srgb(0.07, 0.07, 0.09);
 pub(crate) struct Hud {
     pub(crate) wood: Handle<Image>,
     pub(crate) stone: Handle<Image>,
+    pub(crate) gold: Handle<Image>,
+    pub(crate) wooden_pickaxe: Handle<Image>,
     pub(crate) berry: Handle<Image>,
     pub(crate) stats: [StatArt; 4],
     pub(crate) font: Handle<Font>,
@@ -52,6 +57,10 @@ pub(crate) struct Shared {
     pub(crate) stone: Handle<ColorMaterial>,
     pub(crate) stone_outline: Handle<ColorMaterial>,
     pub(crate) stone_facet: Handle<ColorMaterial>,
+    pub(crate) gold_outline: Handle<ColorMaterial>,
+    pub(crate) gold_body: Handle<ColorMaterial>,
+    pub(crate) gold_facet: Handle<ColorMaterial>,
+    pub(crate) gold_facet_mesh: Handle<Mesh>,
     pub(crate) body: Handle<ColorMaterial>,
     pub(crate) body_outline: Handle<ColorMaterial>,
     pub(crate) eye: Handle<ColorMaterial>,
@@ -314,9 +323,22 @@ fn make_wood_icon() -> Image {
     cv.into_image()
 }
 
-fn make_stone_icon() -> Image {
+fn make_mineral_icon(gold: bool) -> Image {
     let mut cv = Canvas::new(ICON_PX);
     let c = Vec2::new(48.0, 50.0);
+    if gold {
+        for (offset, radius, rotation, [r, g, b]) in [
+            (Vec2::ZERO, 41.0, 0.30, GOLD_OUTLINE),
+            (Vec2::ZERO, 36.0, 0.30, GOLD_BODY),
+            (Vec2::new(-1.0, -2.0), 26.0, 0.53, GOLD_FACET),
+        ] {
+            let color = u32::from_be_bytes([0, r, g, b]);
+            cv.paint(rgb(color, 1.0), |p| {
+                sd_poly(p, c + offset, 7, radius, rotation)
+            });
+        }
+        return cv.into_image();
+    }
     cv.paint(rgb(0x6F7B85, 1.0), |p| sd_poly(p, c, 7, 41.0, 0.3));
     cv.paint(rgb(0xECEFF2, 1.0), |p| sd_poly(p, c, 7, 36.0, 0.3));
     cv.paint(rgb(0xC2C9D0, 1.0), |p| {
@@ -346,6 +368,32 @@ fn make_berry_icon() -> Image {
             cv.paint(rgb(color, 1.0), |p| sd_circle(p, center + offset, size));
         }
     }
+    cv.into_image()
+}
+
+fn make_wooden_pickaxe_icon() -> Image {
+    let mut cv = Canvas::new(ICON_PX);
+    let grip = Vec2::new(27.0, 76.0);
+    let socket = Vec2::new(55.0, 40.0);
+    for (radius, color) in [(7.0, 0x53351F), (4.6, 0xAA763F)] {
+        cv.paint(rgb(color, 1.0), |p| sd_capsule(p, grip, socket, radius));
+    }
+    let head = [
+        Vec2::new(30.0, 24.0),
+        Vec2::new(53.0, 31.0),
+        Vec2::new(69.0, 45.0),
+        Vec2::new(77.0, 64.0),
+    ];
+    for (radius, color) in [(9.0, 0x684022), (6.0, 0xBD8A50)] {
+        for segment in head.windows(2) {
+            cv.paint(rgb(color, 1.0), |p| {
+                sd_capsule(p, segment[0], segment[1], radius)
+            });
+        }
+    }
+    cv.paint(rgb(0xDAC18B, 1.0), |p| {
+        sd_capsule(p, Vec2::new(48.0, 38.0), Vec2::new(56.0, 45.0), 2.3)
+    });
     cv.into_image()
 }
 
@@ -518,7 +566,9 @@ pub(crate) fn setup_shared(
     let stats = StatKind::ALL.map(|kind| make_stat_art(kind, &mut images));
     commands.insert_resource(Hud {
         wood: images.add(make_wood_icon()),
-        stone: images.add(make_stone_icon()),
+        stone: images.add(make_mineral_icon(false)),
+        gold: images.add(make_mineral_icon(true)),
+        wooden_pickaxe: images.add(make_wooden_pickaxe_icon()),
         berry: images.add(make_berry_icon()),
         stats,
         font: fonts.add(Font::from_bytes(HUD_FONT.to_vec())),
@@ -545,6 +595,24 @@ pub(crate) fn setup_shared(
         stone: mats.add(COL_STONE),
         stone_outline: mats.add(COL_STONE_OUTLINE),
         stone_facet: mats.add(Color::srgba(0.74, 0.77, 0.80, 0.35)),
+        gold_outline: mats.add(Color::srgb_u8(
+            GOLD_OUTLINE[0],
+            GOLD_OUTLINE[1],
+            GOLD_OUTLINE[2],
+        )),
+        gold_body: mats.add(Color::srgb_u8(GOLD_BODY[0], GOLD_BODY[1], GOLD_BODY[2])),
+        gold_facet: mats.add(Color::srgb_u8(GOLD_FACET[0], GOLD_FACET[1], GOLD_FACET[2])),
+        gold_facet_mesh: meshes.add(triangle_fan_mesh(vec![
+            [0.0, 0.0, 0.0],
+            [0.73, -0.25, 0.0],
+            [0.66, 0.38, 0.0],
+            [0.18, 0.50, 0.0],
+            [-0.34, 0.68, 0.0],
+            [-0.71, 0.31, 0.0],
+            [-0.63, -0.37, 0.0],
+            [-0.16, -0.72, 0.0],
+            [0.29, -0.48, 0.0],
+        ])),
         body: mats.add(COL_BODY),
         body_outline: mats.add(COL_BODY_OUTLINE),
         eye: mats.add(COL_EYE),

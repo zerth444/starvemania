@@ -12,6 +12,7 @@ pub(crate) const WORLD_HALF: f32 = 1600.0;
 
 const TREE_COUNT: usize = 80;
 const ROCK_COUNT: usize = 40;
+const GOLD_COUNT: usize = 12;
 const BUSH_COUNT: usize = 12;
 
 const COL_GRASS: Color = Color::srgb(0.17, 0.32, 0.19);
@@ -32,10 +33,11 @@ pub(crate) struct Collider {
     pub(crate) radius: f32,
 }
 
-#[derive(Component, Clone, Copy, PartialEq)]
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResourceKind {
     Tree,
     Rock,
+    Gold,
     Berry,
 }
 
@@ -186,7 +188,7 @@ impl ResourceSpawn {
                     branch_reach: (rng.f32() < 0.40).then_some(branch_reach),
                 }
             }
-            ResourceKind::Rock => Self {
+            ResourceKind::Rock | ResourceKind::Gold => Self {
                 kind,
                 size: rng.range(30.0, 40.0),
                 angle: rng.range(0.0, PI),
@@ -205,7 +207,7 @@ impl ResourceSpawn {
         self.size
             * match self.kind {
                 ResourceKind::Tree => 0.45,
-                ResourceKind::Rock => 0.95,
+                ResourceKind::Rock | ResourceKind::Gold => 0.95,
                 ResourceKind::Berry => 0.78,
             }
     }
@@ -215,7 +217,7 @@ impl ResourceSpawn {
             * match self.kind {
                 ResourceKind::Tree if self.branch_reach.is_some() => 1.10,
                 ResourceKind::Tree => 0.66,
-                ResourceKind::Rock | ResourceKind::Berry => 1.10,
+                ResourceKind::Rock | ResourceKind::Gold | ResourceKind::Berry => 1.10,
             }
     }
 }
@@ -230,10 +232,11 @@ fn resource_placements(rng: &mut Rng, lakes: &[Lake]) -> Vec<(ResourceSpawn, Vec
     const GROUP_GAP: f32 = 26.0;
     const SPAWN_CLEARANCE: f32 = 180.0;
 
-    let mut kinds = Vec::with_capacity(TREE_COUNT + ROCK_COUNT + BUSH_COUNT);
+    let mut kinds = Vec::with_capacity(TREE_COUNT + ROCK_COUNT + GOLD_COUNT + BUSH_COUNT);
     for (kind, count) in [
         (ResourceKind::Tree, TREE_COUNT),
         (ResourceKind::Rock, ROCK_COUNT),
+        (ResourceKind::Gold, GOLD_COUNT),
         (ResourceKind::Berry, BUSH_COUNT),
     ] {
         kinds.extend(std::iter::repeat_n(kind, count));
@@ -349,7 +352,9 @@ fn spawn_resource(commands: &mut Commands, sh: &Shared, resource: ResourceSpawn,
     }
     root.with_children(|children| match resource.kind {
         ResourceKind::Tree => spawn_tree_visuals(children, sh, resource),
-        ResourceKind::Rock => spawn_rock_visuals(children, sh, resource, root_z),
+        ResourceKind::Rock | ResourceKind::Gold => {
+            spawn_rock_visuals(children, sh, resource, root_z)
+        }
         ResourceKind::Berry => spawn_bush_visuals(children, sh, resource),
     });
 }
@@ -612,18 +617,34 @@ fn spawn_rock_visuals(
         },
     );
     let rotation = Quat::from_rotation_z(rock.angle);
-    for (pos, scale, material) in [
-        (Vec3::ZERO, radius * 1.10, &sh.stone_outline),
-        (Vec3::new(0.0, 0.0, 0.002), radius, &sh.stone),
-        (
-            Vec3::new(radius * 0.18, -radius * 0.18, 0.004),
-            radius * 0.55,
-            &sh.stone_facet,
-        ),
+    let (outline, body, facet, facet_mesh, facet_offset, facet_scale) =
+        if rock.kind == ResourceKind::Gold {
+            (
+                &sh.gold_outline,
+                &sh.gold_body,
+                &sh.gold_facet,
+                &sh.gold_facet_mesh,
+                Vec2::ZERO,
+                radius,
+            )
+        } else {
+            (
+                &sh.stone_outline,
+                &sh.stone,
+                &sh.stone_facet,
+                &sh.stone_poly,
+                Vec2::new(0.18, -0.18) * radius,
+                radius * 0.55,
+            )
+        };
+    for (mesh, pos, scale, material) in [
+        (&sh.stone_poly, Vec3::ZERO, radius * 1.10, outline),
+        (&sh.stone_poly, Vec3::new(0.0, 0.0, 0.002), radius, body),
+        (facet_mesh, facet_offset.extend(0.004), facet_scale, facet),
     ] {
         spawn_resource_visual(
             children,
-            &sh.stone_poly,
+            mesh,
             material,
             Transform {
                 translation: pos,
@@ -732,11 +753,12 @@ mod tests {
         app.update();
         let world = app.world_mut();
         let bush_canopy = world.resource::<Shared>().bush_canopy.id();
-        let mut counts = [0; 3];
+        let mut counts = [0; 4];
         for (resource, children) in world.query::<(&Resource, &Children)>().iter(world) {
             match resource.kind {
                 ResourceKind::Tree => counts[0] += 1,
                 ResourceKind::Rock => counts[1] += 1,
+                ResourceKind::Gold => counts[3] += 1,
                 ResourceKind::Berry => {
                     counts[2] += 1;
                     let mut canopy_layers = 0;
@@ -761,7 +783,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(counts, [TREE_COUNT, ROCK_COUNT, BUSH_COUNT]);
+        assert_eq!(counts, [TREE_COUNT, ROCK_COUNT, BUSH_COUNT, GOLD_COUNT]);
     }
 
     #[test]
@@ -774,7 +796,10 @@ mod tests {
             assert!(lake.contains(lake.center));
         }
         let placements = resource_placements(&mut Rng(crate::WORLD_SEED), &lakes);
-        assert_eq!(placements.len(), TREE_COUNT + ROCK_COUNT + BUSH_COUNT);
+        assert_eq!(
+            placements.len(),
+            TREE_COUNT + ROCK_COUNT + BUSH_COUNT + GOLD_COUNT
+        );
         for (resource, pos) in &placements {
             // никто не стоит в воде
             for lake in &lakes {
@@ -827,6 +852,7 @@ mod tests {
             for (kind, expected) in [
                 (ResourceKind::Tree, TREE_COUNT),
                 (ResourceKind::Rock, ROCK_COUNT),
+                (ResourceKind::Gold, GOLD_COUNT),
                 (ResourceKind::Berry, BUSH_COUNT),
             ] {
                 let count = placements
@@ -862,7 +888,9 @@ mod tests {
                         neighbors += 1;
                         if first.kind == ResourceKind::Berry || second.kind == ResourceKind::Berry {
                             has_bush_pair = true;
-                        } else {
+                        } else if first.kind != ResourceKind::Gold
+                            && second.kind != ResourceKind::Gold
+                        {
                             let rock_count = usize::from(first.kind == ResourceKind::Rock)
                                 + usize::from(second.kind == ResourceKind::Rock);
                             pair_types[rock_count] = true;

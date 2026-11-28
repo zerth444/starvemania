@@ -4,9 +4,27 @@ use crate::world::ResourceKind;
 
 pub(crate) const HOTBAR_SLOTS: usize = 10;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ItemKind {
+    Resource(ResourceKind),
+    WoodenPickaxe,
+}
+
+impl From<ResourceKind> for ItemKind {
+    fn from(kind: ResourceKind) -> Self {
+        Self::Resource(kind)
+    }
+}
+
+impl ItemKind {
+    pub(crate) fn stackable(self) -> bool {
+        matches!(self, Self::Resource(_))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Stack {
-    pub(crate) kind: ResourceKind,
+    pub(crate) kind: ItemKind,
     pub(crate) n: u32,
 }
 
@@ -18,8 +36,15 @@ pub(crate) struct Inventory {
 
 impl Inventory {
     /// Добавляет в существующую стопку этого типа, иначе в первый свободный слот.
-    pub(crate) fn add(&mut self, kind: ResourceKind, n: u32) -> bool {
+    pub(crate) fn add(&mut self, kind: impl Into<ItemKind>, n: u32) -> bool {
+        let kind = kind.into();
+        if n == 0 || (!kind.stackable() && n != 1) {
+            return false;
+        }
         if let Some(st) = self.slots.iter_mut().flatten().find(|st| st.kind == kind) {
+            if !kind.stackable() {
+                return false;
+            }
             st.n += n;
             return true;
         }
@@ -31,7 +56,7 @@ impl Inventory {
     }
 
     /// Забирает один предмет из слота. Возвращает тип предмета, если слот не пуст.
-    pub(crate) fn take_one(&mut self, slot: usize) -> Option<ResourceKind> {
+    pub(crate) fn take_one(&mut self, slot: usize) -> Option<ItemKind> {
         let stack = self.slots.get_mut(slot)?.as_mut()?;
         let kind = stack.kind;
         stack.n -= 1;
@@ -41,13 +66,40 @@ impl Inventory {
         Some(kind)
     }
 
+    pub(crate) fn take(&mut self, kind: ItemKind, mut amount: u32) -> bool {
+        let total: u64 = self
+            .slots
+            .iter()
+            .flatten()
+            .filter(|stack| stack.kind == kind)
+            .map(|stack| u64::from(stack.n))
+            .sum();
+        if total < u64::from(amount) {
+            return false;
+        }
+        for slot in &mut self.slots {
+            if let Some(stack) = slot.as_mut().filter(|stack| stack.kind == kind) {
+                let taken = stack.n.min(amount);
+                stack.n -= taken;
+                amount -= taken;
+                if stack.n == 0 {
+                    *slot = None;
+                }
+                if amount == 0 {
+                    break;
+                }
+            }
+        }
+        true
+    }
+
     /// Перенос между слотами: пустой — перемещает, тот же тип — сливает, иначе меняет местами.
     pub(crate) fn move_slot(&mut self, from: usize, to: usize) {
         if from == to || from >= HOTBAR_SLOTS || to >= HOTBAR_SLOTS {
             return;
         }
         match (self.slots[from], self.slots[to]) {
-            (Some(a), Some(b)) if a.kind == b.kind => {
+            (Some(a), Some(b)) if a.kind == b.kind && a.kind.stackable() => {
                 self.slots[to] = Some(Stack {
                     kind: a.kind,
                     n: a.n + b.n,

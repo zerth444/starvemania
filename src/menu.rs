@@ -212,6 +212,7 @@ fn on_to_main_menu(_: On<Activate>, mut next: ResMut<NextState<GameState>>) {
 fn on_main_load(
     _: On<Activate>,
     mut inv: ResMut<Inventory>,
+    mut crafting: ResMut<crate::crafting::Crafting>,
     mut stats: ResMut<Stats>,
     mut player: Single<&mut Transform, With<Player>>,
     mut next: ResMut<NextState<GameState>>,
@@ -220,6 +221,7 @@ fn on_main_load(
     match load_game() {
         Some((loaded, pos, loaded_stats)) => {
             *inv = loaded;
+            *crafting = Default::default();
             *stats = loaded_stats;
             let lim = WORLD_HALF - PLAYER_R - 8.0;
             let p = pos.clamp(Vec2::splat(-lim), Vec2::splat(lim));
@@ -254,6 +256,7 @@ fn on_save(
 fn on_load(
     _: On<Activate>,
     mut inv: ResMut<Inventory>,
+    mut crafting: ResMut<crate::crafting::Crafting>,
     mut stats: ResMut<Stats>,
     mut player: Single<&mut Transform, With<Player>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
@@ -261,6 +264,7 @@ fn on_load(
     match load_game() {
         Some((loaded, pos, loaded_stats)) => {
             *inv = loaded;
+            *crafting = Default::default();
             *stats = loaded_stats;
             let lim = WORLD_HALF - PLAYER_R - 8.0;
             let p = pos.clamp(Vec2::splat(-lim), Vec2::splat(lim));

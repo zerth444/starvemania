@@ -54,9 +54,14 @@ fn map_image(lakes: &Lakes, resources: &Query<(&Resource, &Transform)>) -> Image
                     (p - center + Vec2::splat(0.25)).abs().max_element() - 1.45
                 });
             }
-            ResourceKind::Rock => {
+            ResourceKind::Rock | ResourceKind::Gold => {
+                let center_color = if resource.kind == ResourceKind::Gold {
+                    0xE8B848
+                } else {
+                    0xC2CBC6
+                };
                 canvas.paint(rgb(0x879798, 1.0), |p| sd_poly(p, center, 6, 2.15, 0.12));
-                canvas.paint(rgb(0xC2CBC6, 1.0), |p| {
+                canvas.paint(rgb(center_color, 1.0), |p| {
                     sd_poly(p, center - Vec2::splat(0.3), 6, 1.4, 0.12)
                 });
             }

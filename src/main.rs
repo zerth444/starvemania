@@ -4,6 +4,7 @@
 
 mod berries;
 mod camera;
+mod crafting;
 mod hud;
 mod inventory;
 mod lakes;
@@ -21,6 +22,7 @@ use bevy::window::WindowResolution;
 
 use berries::update_berry_bushes;
 use camera::{camera_follow, camera_zoom, setup_camera, CameraZoom};
+use crafting::{advance_crafting, setup_crafting, update_craft_slot, Crafting};
 use hud::{
     drag_ghost, reset_drag, select_slot, setup_ui, update_notice, update_slot_highlight,
     update_stat_bars, update_ui, DragState, Notice, SelectedSlot,
@@ -31,7 +33,7 @@ use menu::{spawn_main_menu, spawn_menu, toggle_menu};
 use minimap::{setup_minimap, update_minimap};
 use player::{
     advance_swing, aim_player, animate_hands, attack_input, move_player, player_shadow_follow,
-    setup_player,
+    setup_player, update_held_pickaxe,
 };
 use settings::{
     apply_window_settings, limit_frame_rate, refresh_setting_labels, refresh_sliders,
@@ -67,6 +69,7 @@ fn main() {
         .insert_resource(ClearColor(Color::srgb(0.08, 0.14, 0.09)))
         .insert_resource(Rng(WORLD_SEED))
         .init_resource::<Inventory>()
+        .init_resource::<Crafting>()
         .init_resource::<Stats>()
         .init_resource::<SelectedSlot>()
         .init_resource::<DragState>()
@@ -86,6 +89,7 @@ fn main() {
                 setup_player,
                 setup_camera,
                 setup_ui,
+                setup_crafting,
                 setup_minimap,
                 setup_overlay,
             )
@@ -97,6 +101,7 @@ fn main() {
                 aim_player,
                 move_player,
                 update_survival,
+                advance_crafting,
                 attack_input,
                 advance_swing,
                 update_berry_bushes,
@@ -111,13 +116,14 @@ fn main() {
                 update_stat_bars,
                 select_slot,
                 update_slot_highlight,
+                update_held_pickaxe,
             )
                 .chain()
                 .run_if(in_state(GameState::Playing)),
         )
         .add_systems(
             PostUpdate,
-            update_minimap.before(bevy::ui::UiSystems::Layout),
+            (update_minimap, update_craft_slot).before(bevy::ui::UiSystems::Layout),
         )
         .add_systems(
             PostUpdate,

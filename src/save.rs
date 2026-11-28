@@ -1,24 +1,28 @@
 use bevy::prelude::*;
 
-use crate::inventory::{Inventory, Stack, HOTBAR_SLOTS};
+use crate::inventory::{Inventory, ItemKind, Stack, HOTBAR_SLOTS};
 use crate::survival::{Stats, MAX_STAT};
 use crate::world::ResourceKind;
 
 const SAVE_FILE: &str = "starvemania_save.txt";
 
-fn kind_name(k: ResourceKind) -> &'static str {
+fn kind_name(k: ItemKind) -> &'static str {
     match k {
-        ResourceKind::Tree => "wood",
-        ResourceKind::Rock => "stone",
-        ResourceKind::Berry => "berry",
+        ItemKind::Resource(ResourceKind::Tree) => "wood",
+        ItemKind::Resource(ResourceKind::Rock) => "stone",
+        ItemKind::Resource(ResourceKind::Gold) => "gold",
+        ItemKind::Resource(ResourceKind::Berry) => "berry",
+        ItemKind::WoodenPickaxe => "wooden_pickaxe",
     }
 }
 
-fn kind_from(name: &str) -> Option<ResourceKind> {
+fn kind_from(name: &str) -> Option<ItemKind> {
     match name {
-        "wood" => Some(ResourceKind::Tree),
-        "stone" => Some(ResourceKind::Rock),
-        "berry" => Some(ResourceKind::Berry),
+        "wood" => Some(ResourceKind::Tree.into()),
+        "stone" => Some(ResourceKind::Rock.into()),
+        "gold" => Some(ResourceKind::Gold.into()),
+        "berry" => Some(ResourceKind::Berry.into()),
+        "wooden_pickaxe" => Some(ItemKind::WoodenPickaxe),
         _ => None,
     }
 }
@@ -79,7 +83,11 @@ fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats)> {
                 let (name, n) = v.split_once(':')?;
                 if let (Some(kind), Ok(n)) = (kind_from(name), n.parse::<u32>()) {
                     if idx < HOTBAR_SLOTS && n > 0 {
-                        inv.slots[idx] = Some(Stack { kind, n });
+                        if kind.stackable() {
+                            inv.slots[idx] = Some(Stack { kind, n });
+                        } else if !inv.slots.iter().flatten().any(|stack| stack.kind == kind) {
+                            inv.slots[idx] = Some(Stack { kind, n: 1 });
+                        }
                     }
                 }
             }
@@ -98,10 +106,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn berry_stack_round_trips_and_legacy_saves_still_load() {
+    fn berry_and_gold_stacks_round_trip_and_legacy_saves_still_load() {
         let mut inventory = Inventory::default();
         assert!(inventory.add(ResourceKind::Berry, 5));
         inventory.move_slot(0, 3);
+        assert!(inventory.add(ResourceKind::Gold, 2));
+        assert!(inventory.add(ItemKind::WoodenPickaxe, 1));
         let position = Vec2::new(12.0, -3.5);
         let stats = Stats {
             health: 73.0,
@@ -111,14 +121,15 @@ mod tests {
         };
         let saved = format_save(&inventory, position, &stats);
         assert!(saved.contains("slot3=berry:5"));
+        assert!(saved.contains("slot0=gold:2"));
         let (loaded, loaded_position, loaded_stats) = parse_save(&saved).unwrap();
         assert!(loaded.slots == inventory.slots);
         assert_eq!(loaded_position, position);
         assert_eq!(loaded_stats, stats);
 
         let (legacy, _, legacy_stats) = parse_save("x=0\ny=0\nwood=2\nstone=1\n").unwrap();
-        assert!(legacy.slots[0].unwrap().kind == ResourceKind::Tree);
-        assert!(legacy.slots[1].unwrap().kind == ResourceKind::Rock);
+        assert!(legacy.slots[0].unwrap().kind == ResourceKind::Tree.into());
+        assert!(legacy.slots[1].unwrap().kind == ResourceKind::Rock.into());
         assert_eq!(legacy_stats, Stats::default());
     }
 }

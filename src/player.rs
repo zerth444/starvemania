@@ -2,10 +2,12 @@ use bevy::prelude::*;
 use std::f32::consts::PI;
 
 use crate::berries::BerryBush;
-use crate::hud::{cursor_over_hotbar, DragState, Notice};
+use crate::crafting::Crafting;
+use crate::hud::{cursor_over_hotbar, DragState, Notice, SelectedSlot};
 use crate::inventory::Inventory;
 use crate::lakes::{Lakes, WATER_SPEED_MUL};
-use crate::visuals::Shared;
+use crate::settings::Settings;
+use crate::visuals::{Hud, Shared};
 use crate::world::{Collider, Feedback, Resource, ResourceKind, WORLD_HALF};
 
 pub(crate) const PLAYER_R: f32 = 26.0;
@@ -20,6 +22,7 @@ const HIT_MOMENT: f32 = 0.5;
 const REACH: f32 = 14.0;
 
 const WOOD_PER_HIT: u32 = 1;
+const PICKAXE_HAND: f32 = 1.0;
 
 const AIM_CONE: f32 = 0.6; // полу-угол конуса удара (рад, ~34°)
 
@@ -33,6 +36,7 @@ struct Swing {
     t: f32,
     hit_done: bool,
     hand: f32,
+    pickaxe: bool,
 }
 
 #[derive(Component)]
@@ -47,7 +51,10 @@ pub(crate) struct Hand {
     side: f32,
 }
 
-pub(crate) fn setup_player(mut commands: Commands, sh: Res<Shared>) {
+#[derive(Component)]
+pub(crate) struct HeldPickaxe;
+
+pub(crate) fn setup_player(mut commands: Commands, sh: Res<Shared>, hud: Res<Hud>) {
     commands
         .spawn((
             Player,
@@ -101,6 +108,18 @@ pub(crate) fn setup_player(mut commands: Commands, sh: Res<Shared>) {
                     Visibility::default(),
                 ))
                 .with_children(|h| {
+                    if side == PICKAXE_HAND {
+                        h.spawn((
+                            HeldPickaxe,
+                            Sprite {
+                                image: hud.wooden_pickaxe.clone(),
+                                custom_size: Some(Vec2::splat(58.0)),
+                                ..default()
+                            },
+                            Transform::from_xyz(12.7, 16.9, 0.003),
+                            Visibility::Hidden,
+                        ));
+                    }
                     h.spawn((
                         Mesh2d(sh.circle.clone()),
                         MeshMaterial2d(sh.hand_outline.clone()),
@@ -129,6 +148,18 @@ pub(crate) fn setup_player(mut commands: Commands, sh: Res<Shared>) {
             ..default()
         },
     ));
+}
+
+pub(crate) fn update_held_pickaxe(
+    inv: Res<Inventory>,
+    selected: Res<SelectedSlot>,
+    mut pickaxe: Single<&mut Visibility, With<HeldPickaxe>>,
+) {
+    pickaxe.set_if_neq(if selected.holds_pickaxe(&inv) {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
 }
 
 pub(crate) fn aim_player(
@@ -200,17 +231,27 @@ pub(crate) fn attack_input(
     mouse: Res<ButtonInput<MouseButton>>,
     drag: Res<DragState>,
     window: Single<&Window>,
+    inventory: Res<Inventory>,
+    selected: Res<SelectedSlot>,
+    crafting: Res<Crafting>,
+    settings: Res<Settings>,
     mut atk: Single<&mut AttackState, With<Player>>,
 ) {
     atk.cooldown = (atk.cooldown - time.delta_secs()).max(0.0);
-    let blocked = drag.from.is_some() || cursor_over_hotbar(&window);
+    let blocked = drag.from.is_some()
+        || cursor_over_hotbar(&window)
+        || crafting.blocks_attack(&window, &inventory, &settings);
     if !blocked && mouse.pressed(MouseButton::Left) && atk.cooldown <= 0.0 && atk.swing.is_none() {
-        let hand = atk.next_hand;
-        atk.next_hand = -atk.next_hand;
+        let pickaxe = selected.holds_pickaxe(&inventory);
+        let hand = if pickaxe { PICKAXE_HAND } else { atk.next_hand };
+        if !pickaxe {
+            atk.next_hand = -atk.next_hand;
+        }
         atk.swing = Some(Swing {
             t: 0.0,
             hit_done: false,
             hand,
+            pickaxe,
         });
         atk.cooldown = ATTACK_COOLDOWN;
     }
@@ -260,10 +301,17 @@ pub(crate) fn advance_swing(
 
             let (shake, pulse) = match res.kind {
                 ResourceKind::Tree => {
-                    inv.add(ResourceKind::Tree, WOOD_PER_HIT);
+                    inv.add(
+                        ResourceKind::Tree,
+                        if swing.pickaxe { 2 } else { WOOD_PER_HIT },
+                    );
                     (1.0, 1.0)
                 }
-                ResourceKind::Rock => {
+                ResourceKind::Rock if swing.pickaxe => {
+                    inv.add(ResourceKind::Rock, 1);
+                    (0.8, 0.75)
+                }
+                ResourceKind::Rock | ResourceKind::Gold => {
                     notice.show("You can’t mine this with your hands");
                     (0.5, 0.4)
                 }
@@ -321,7 +369,7 @@ mod tests {
 
     #[test]
     fn one_swing_hits_all_in_range_and_in_front_once() {
-        for (second_kind, second_pos, second_radius, second_shake, wood, berries) in [
+        for (second_kind, second_pos, second_radius, second_shake, wood, berries, pickaxe) in [
             (
                 ResourceKind::Tree,
                 Vec3::new(65.0, -46.0, 0.0),
@@ -329,6 +377,7 @@ mod tests {
                 1.0,
                 2,
                 0,
+                false,
             ),
             (
                 ResourceKind::Rock,
@@ -337,6 +386,7 @@ mod tests {
                 0.5,
                 1,
                 0,
+                false,
             ),
             (
                 ResourceKind::Berry,
@@ -345,6 +395,16 @@ mod tests {
                 0.55,
                 1,
                 1,
+                false,
+            ),
+            (
+                ResourceKind::Rock,
+                Vec3::new(54.0, -42.0, 0.0),
+                32.0,
+                0.8,
+                2,
+                0,
+                true,
             ),
         ] {
             let mut world = World::new();
@@ -362,6 +422,7 @@ mod tests {
                         t: 0.0,
                         hit_done: false,
                         hand: 1.0,
+                        pickaxe,
                     }),
                     next_hand: -1.0,
                 },
@@ -393,17 +454,18 @@ mod tests {
                 assert_eq!(world.get::<Feedback>(id).unwrap().shake, expected_shake);
             }
             world.run_system_cached(advance_swing).unwrap();
-            let amount = |kind| {
+            let amount = |kind: ResourceKind| {
                 world
                     .resource::<Inventory>()
                     .slots
                     .iter()
                     .flatten()
-                    .find(|stack| stack.kind == kind)
+                    .find(|stack| stack.kind == kind.into())
                     .map_or(0, |stack| stack.n)
             };
             assert_eq!(amount(ResourceKind::Tree), wood);
             assert_eq!(amount(ResourceKind::Berry), berries);
+            assert_eq!(amount(ResourceKind::Rock), u32::from(pickaxe));
         }
     }
 }
