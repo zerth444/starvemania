@@ -1,5 +1,5 @@
 //! Настройки: оверлей с информацией (FPS и т.д.), ограничитель FPS, VSync,
-//! фиксированная камера и расстояние до неё. Экран настроек открывается из главного меню.
+//! и блокировка зума камеры. Экран настроек открывается из главного меню.
 
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,6 @@ use bevy::ui_widgets::{
 };
 use bevy::window::PresentMode;
 
-use crate::camera::{CameraZoom, ZOOM_MAX, ZOOM_MIN};
 use crate::player::Player;
 use crate::visuals::{Hud, HUD_FONT};
 use crate::GameState;
@@ -24,8 +23,6 @@ const SETTINGS_FILE: &str = "starvemania_settings.txt";
 /// Ползунок FPS: от CAP_MIN до CAP_MAX; крайнее правое положение = без ограничения (0).
 const CAP_MIN: f32 = 30.0;
 const CAP_MAX: f32 = 250.0;
-/// Шаг ползунка расстояния камеры.
-const DIST_STEP: f32 = 0.05;
 const SLIDER_W: f32 = 320.0;
 const SLIDER_H: f32 = 30.0;
 const THUMB_W: f32 = 18.0;
@@ -47,10 +44,7 @@ pub(crate) struct Settings {
     /// 0 = без ограничения.
     pub(crate) fps_cap: u32,
     pub(crate) vsync: bool,
-    /// Жёстко привязанная к игроку камера (без плавного отставания), колесо зума отключено.
-    pub(crate) fixed_camera: bool,
-    /// Масштаб камеры: меньше = ближе, больше = дальше.
-    pub(crate) camera_distance: f32,
+    pub(crate) lock_zoom: bool,
 }
 
 impl Default for Settings {
@@ -62,8 +56,7 @@ impl Default for Settings {
             show_zoom: false,
             fps_cap: 0,
             vsync: true,
-            fixed_camera: false,
-            camera_distance: 0.70,
+            lock_zoom: false,
         }
     }
 }
@@ -84,15 +77,10 @@ impl Settings {
                     "show_coords" => s.show_coords = flag,
                     "show_zoom" => s.show_zoom = flag,
                     "vsync" => s.vsync = flag,
-                    "fixed_camera" => s.fixed_camera = flag,
+                    "lock_zoom" => s.lock_zoom = flag,
                     "fps_cap" => {
                         if let Ok(n) = v.parse::<u32>() {
                             s.fps_cap = n;
-                        }
-                    }
-                    "camera_distance" => {
-                        if let Ok(d) = v.parse::<f32>() {
-                            s.camera_distance = d.clamp(ZOOM_MIN, ZOOM_MAX);
                         }
                     }
                     _ => {}
@@ -105,15 +93,14 @@ impl Settings {
     fn save(&self) {
         let b = |v: bool| if v { 1 } else { 0 };
         let out = format!(
-            "show_fps={}\nshow_frame_ms={}\nshow_coords={}\nshow_zoom={}\nfps_cap={}\nvsync={}\nfixed_camera={}\ncamera_distance={:.2}\n",
+            "show_fps={}\nshow_frame_ms={}\nshow_coords={}\nshow_zoom={}\nfps_cap={}\nvsync={}\nlock_zoom={}\n",
             b(self.show_fps),
             b(self.show_frame_ms),
             b(self.show_coords),
             b(self.show_zoom),
             self.fps_cap,
             b(self.vsync),
-            b(self.fixed_camera),
-            self.camera_distance
+            b(self.lock_zoom),
         );
         let _ = std::fs::write(SETTINGS_FILE, out);
     }
@@ -282,8 +269,7 @@ pub(crate) enum SettingLabel {
     Zoom,
     Cap,
     Vsync,
-    Fixed,
-    Distance,
+    LockZoom,
 }
 
 fn on_off(v: bool) -> &'static str {
@@ -308,8 +294,7 @@ fn label_text(kind: SettingLabel, s: &Settings) -> String {
             }
         }
         SettingLabel::Vsync => format!("VSync: {}", on_off(s.vsync)),
-        SettingLabel::Fixed => format!("Fixed camera: {}", on_off(s.fixed_camera)),
-        SettingLabel::Distance => format!("Camera distance: {:.2}", s.camera_distance),
+        SettingLabel::LockZoom => format!("Lock zoom: {}", on_off(s.lock_zoom)),
     }
 }
 
@@ -370,11 +355,16 @@ pub(crate) fn spawn_settings_menu(
                 setting_button(row, SettingLabel::Coords, s, &font, 176.0, on_toggle_coords);
                 setting_button(row, SettingLabel::Zoom, s, &font, 176.0, on_toggle_zoom);
             });
-            slider_group(p, SettingLabel::Cap, SliderKind::Cap, s, &font);
+            cap_slider_group(p, s, &font);
             setting_button(p, SettingLabel::Vsync, s, &font, 360.0, on_toggle_vsync);
-            setting_button(p, SettingLabel::Fixed, s, &font, 360.0, on_toggle_fixed);
-
-            slider_group(p, SettingLabel::Distance, SliderKind::Distance, s, &font);
+            setting_button(
+                p,
+                SettingLabel::LockZoom,
+                s,
+                &font,
+                360.0,
+                on_toggle_zoom_lock,
+            );
 
             p.spawn(Node {
                 margin: UiRect::top(px(10)),
@@ -498,8 +488,8 @@ fn on_toggle_vsync(_: On<Activate>, mut s: ResMut<Settings>) {
     s.save();
 }
 
-fn on_toggle_fixed(_: On<Activate>, mut s: ResMut<Settings>) {
-    s.fixed_camera = !s.fixed_camera;
+fn on_toggle_zoom_lock(_: On<Activate>, mut s: ResMut<Settings>) {
+    s.lock_zoom = !s.lock_zoom;
     s.save();
 }
 
@@ -510,16 +500,6 @@ fn on_cap_slider(change: On<ValueChange<f32>>, mut s: ResMut<Settings>) {
     } else {
         v.max(CAP_MIN) as u32
     };
-}
-
-fn on_dist_slider(
-    change: On<ValueChange<f32>>,
-    mut s: ResMut<Settings>,
-    mut zoom: ResMut<CameraZoom>,
-) {
-    let d = ((change.value / DIST_STEP).round() * DIST_STEP).clamp(ZOOM_MIN, ZOOM_MAX);
-    s.camera_distance = d;
-    zoom.0 = d;
 }
 
 /// Сохраняем настройки при выходе с экрана (ползунки во время перетаскивания не пишут файл).
@@ -533,53 +513,30 @@ fn on_back(_: On<Activate>, back: Res<SettingsReturn>, mut next: ResMut<NextStat
 
 // ---- ползунки
 
-#[derive(Component, Clone, Copy)]
-pub(crate) enum SliderKind {
-    Cap,
-    Distance,
-}
+#[derive(Component)]
+pub(crate) struct CapSlider;
 
 #[derive(Component)]
-pub(crate) struct FillOf(SliderKind);
+pub(crate) struct CapSliderFill;
 #[derive(Component)]
-pub(crate) struct ThumbOf(SliderKind);
+pub(crate) struct CapSliderThumb;
 
-fn slider_range(kind: SliderKind) -> (f32, f32) {
-    match kind {
-        SliderKind::Cap => (CAP_MIN, CAP_MAX),
-        SliderKind::Distance => (ZOOM_MIN, ZOOM_MAX),
-    }
-}
-
-fn slider_value(kind: SliderKind, s: &Settings) -> f32 {
-    match kind {
-        SliderKind::Cap => {
-            if s.fps_cap == 0 {
-                CAP_MAX
-            } else {
-                (s.fps_cap as f32).clamp(CAP_MIN, CAP_MAX)
-            }
-        }
-        SliderKind::Distance => s.camera_distance.clamp(ZOOM_MIN, ZOOM_MAX),
+fn slider_value(s: &Settings) -> f32 {
+    if s.fps_cap == 0 {
+        CAP_MAX
+    } else {
+        (s.fps_cap as f32).clamp(CAP_MIN, CAP_MAX)
     }
 }
 
 /// Положение ползунка (px от левого края) с учётом ширины бегунка.
-fn thumb_left(kind: SliderKind, s: &Settings) -> f32 {
-    let (lo, hi) = slider_range(kind);
-    let t = ((slider_value(kind, s) - lo) / (hi - lo)).clamp(0.0, 1.0);
+fn thumb_left(s: &Settings) -> f32 {
+    let t = (slider_value(s) - CAP_MIN) / (CAP_MAX - CAP_MIN);
     t * (SLIDER_W - THUMB_W)
 }
 
-fn slider_group(
-    parent: &mut ChildSpawnerCommands<'_>,
-    label: SettingLabel,
-    kind: SliderKind,
-    s: &Settings,
-    font: &Handle<Font>,
-) {
-    let (lo, hi) = slider_range(kind);
-    let left = thumb_left(kind, s);
+fn cap_slider_group(parent: &mut ChildSpawnerCommands<'_>, s: &Settings, font: &Handle<Font>) {
+    let left = thumb_left(s);
     parent
         .spawn(Node {
             flex_direction: FlexDirection::Column,
@@ -589,14 +546,14 @@ fn slider_group(
         })
         .with_children(|g| {
             g.spawn((
-                Text::new(label_text(label, s)),
+                Text::new(label_text(SettingLabel::Cap, s)),
                 TextFont {
                     font: FontSource::Handle(font.clone()),
                     font_size: FontSize::Px(18.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.95, 0.95, 0.95)),
-                label,
+                SettingLabel::Cap,
             ));
 
             let mut slider = g.spawn((
@@ -604,17 +561,11 @@ fn slider_group(
                     track_click: TrackClick::Snap,
                     ..default()
                 },
-                SliderValue(slider_value(kind, s)),
-                SliderRange::new(lo, hi),
-                match kind {
-                    SliderKind::Cap => SliderStep(1.0),
-                    SliderKind::Distance => SliderStep(DIST_STEP),
-                },
-                match kind {
-                    SliderKind::Cap => SliderPrecision(0),
-                    SliderKind::Distance => SliderPrecision(2),
-                },
-                kind,
+                SliderValue(slider_value(s)),
+                SliderRange::new(CAP_MIN, CAP_MAX),
+                SliderStep(1.0),
+                SliderPrecision(0),
+                CapSlider,
                 Node {
                     width: px(SLIDER_W),
                     height: px(SLIDER_H),
@@ -638,7 +589,7 @@ fn slider_group(
                 ));
                 // заполненная часть
                 t.spawn((
-                    FillOf(kind),
+                    CapSliderFill,
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(0),
@@ -654,7 +605,7 @@ fn slider_group(
                 // бегунок
                 t.spawn((
                     SliderThumb,
-                    ThumbOf(kind),
+                    CapSliderThumb,
                     Node {
                         position_type: PositionType::Absolute,
                         left: px(left),
@@ -667,30 +618,27 @@ fn slider_group(
                     BackgroundColor(Color::srgb(0.90, 0.97, 0.94)),
                 ));
             });
-            match kind {
-                SliderKind::Cap => slider.observe(on_cap_slider),
-                SliderKind::Distance => slider.observe(on_dist_slider),
-            };
+            slider.observe(on_cap_slider);
         });
 }
 
 /// Двигает бегунок и заливку и обновляет SliderValue после изменения настроек.
 pub(crate) fn refresh_sliders(
     settings: Res<Settings>,
-    sliders: Query<(Entity, &SliderKind)>,
-    mut fills: Query<(&FillOf, &mut Node), Without<ThumbOf>>,
-    mut thumbs: Query<(&ThumbOf, &mut Node), Without<FillOf>>,
+    sliders: Query<Entity, With<CapSlider>>,
+    mut fills: Query<&mut Node, (With<CapSliderFill>, Without<CapSliderThumb>)>,
+    mut thumbs: Query<&mut Node, With<CapSliderThumb>>,
     mut commands: Commands,
 ) {
-    for (e, kind) in &sliders {
+    for entity in &sliders {
         commands
-            .entity(e)
-            .insert(SliderValue(slider_value(*kind, &settings)));
+            .entity(entity)
+            .insert(SliderValue(slider_value(&settings)));
     }
-    for (f, mut n) in &mut fills {
-        n.width = px(thumb_left(f.0, &settings) + THUMB_W * 0.5);
+    for mut node in &mut fills {
+        node.width = px(thumb_left(&settings) + THUMB_W * 0.5);
     }
-    for (t, mut n) in &mut thumbs {
-        n.left = px(thumb_left(t.0, &settings));
+    for mut node in &mut thumbs {
+        node.left = px(thumb_left(&settings));
     }
 }

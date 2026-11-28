@@ -111,7 +111,7 @@ pub(crate) fn place_structure(
     window: Single<&Window>,
     player: Single<&Transform, (With<Player>, Without<PlacementPreview>)>,
     mut inventory: ResMut<Inventory>,
-    selected: Res<SelectedSlot>,
+    mut selected: ResMut<SelectedSlot>,
     drag: Res<DragState>,
     crafting: Res<Crafting>,
     settings: Res<Settings>,
@@ -137,6 +137,7 @@ pub(crate) fn place_structure(
         return;
     };
     if mouse.just_pressed(MouseButton::Right) {
+        selected.finish_placement(&inventory);
         commands.entity(entity).despawn();
         return;
     }
@@ -185,7 +186,7 @@ pub(crate) fn place_structure(
         notice.show("Choose a clear spot to build");
         return;
     }
-    inventory.take_one(selected.0);
+    selected.take_placement(&mut inventory);
     commands.entity(entity).despawn();
     if kind == ItemKind::Workbench {
         Workbench::spawn(&mut commands, pos, hud.workbench.clone());

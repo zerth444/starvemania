@@ -6,7 +6,7 @@ use bevy::window::PrimaryWindow;
 use crate::hud::{HOTBAR_WIDTH, STATS_TOP, STATS_TOTAL_WIDTH};
 use crate::lakes::Lakes;
 use crate::player::Player;
-use crate::visuals::{rgb, sd_capsule, sd_poly, sd_round_box, sd_triangle, Canvas};
+use crate::visuals::{rgb, sd_poly, sd_round_box, sd_triangle, Canvas};
 use crate::world::{Resource, ResourceKind, WORLD_HALF};
 use crate::GameState;
 
@@ -120,18 +120,6 @@ fn map_image(lakes: &Lakes, resources: &Query<(&Resource, &Transform)>) -> Image
                 }
             });
         }
-        let center = map_position(lake.center) * size;
-        for offset in [Vec2::new(-2.4, -2.0), Vec2::new(2.5, 2.0)] {
-            stamp(&mut canvas, center, 0x9ACDD5, |p| {
-                let p = p - offset;
-                sd_capsule(p, Vec2::new(-3.4, 0.3), Vec2::new(-0.5, -0.45), 0.46).min(sd_capsule(
-                    p,
-                    Vec2::new(-0.5, -0.45),
-                    Vec2::new(3.1, 0.15),
-                    0.46,
-                ))
-            });
-        }
     }
     for (resource, transform) in resources.iter() {
         let center = map_position(transform.translation.truncate()) * size;
@@ -147,9 +135,6 @@ fn player_marker_image() -> Image {
     canvas.paint(rgb(0x163744, 1.0), |p| body(p) - 2.7);
     canvas.paint(rgb(0xD6F3F8, 1.0), body);
     for side in [-1.0, 1.0] {
-        let hand = center + Vec2::new(side * 18.0, 3.0);
-        canvas.paint(rgb(0x163744, 1.0), |p| p.distance(hand) - 4.8);
-        canvas.paint(rgb(0xBFE6EF, 1.0), |p| p.distance(hand) - 2.9);
         let eye = center + Vec2::new(side * 5.0, 1.4);
         canvas.paint(rgb(0x182B37, 1.0), |p| p.distance(eye) - 3.15);
         canvas.paint(rgb(0xFFFFFF, 1.0), |p| {

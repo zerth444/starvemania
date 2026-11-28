@@ -1,8 +1,6 @@
 use bevy::color::Mix;
 use bevy::input::mouse::MouseWheel;
-use bevy::picking::events::{
-    PointerClick, PointerDragDrop, PointerDragEnd, PointerDragStart, PointerPress,
-};
+use bevy::picking::events::{PointerClick, PointerDragDrop, PointerDragEnd, PointerDragStart};
 use bevy::picking::pointer::PointerButton;
 use bevy::picking::Pickable;
 use bevy::prelude::*;
@@ -147,12 +145,58 @@ impl Notice {
     }
 }
 
-#[derive(Resource, Default)]
-pub(crate) struct SelectedSlot(pub(crate) usize);
+#[derive(Resource)]
+pub(crate) struct SelectedSlot {
+    active: Option<usize>,
+    before_placement: Option<usize>,
+}
+
+impl Default for SelectedSlot {
+    fn default() -> Self {
+        Self {
+            active: Some(0),
+            before_placement: None,
+        }
+    }
+}
 
 impl SelectedSlot {
+    fn can_select(index: usize, inventory: &Inventory) -> bool {
+        !inventory.slots[index].is_some_and(|stack| matches!(stack.kind, ItemKind::Resource(_)))
+    }
+
+    fn select(&mut self, index: usize, inventory: &Inventory) {
+        if self.active == Some(index) || !Self::can_select(index, inventory) {
+            return;
+        }
+        let placing = inventory.slots[index].is_some_and(|stack| stack.kind.is_placeable());
+        if !placing {
+            self.before_placement = None;
+        } else if !self.item(inventory).is_some_and(ItemKind::is_placeable) {
+            self.before_placement = self.active;
+        }
+        self.active = Some(index);
+    }
+
     pub(crate) fn item(&self, inventory: &Inventory) -> Option<ItemKind> {
-        inventory.slots[self.0].map(|stack| stack.kind)
+        let index = self
+            .active
+            .filter(|&index| Self::can_select(index, inventory))?;
+        inventory.slots[index].map(|stack| stack.kind)
+    }
+
+    pub(crate) fn finish_placement(&mut self, inventory: &Inventory) {
+        self.active = self
+            .before_placement
+            .take()
+            .filter(|&index| Self::can_select(index, inventory));
+    }
+
+    pub(crate) fn take_placement(&mut self, inventory: &mut Inventory) {
+        if let Some(index) = self.active {
+            inventory.take_one(index);
+        }
+        self.finish_placement(inventory);
     }
 
     pub(crate) fn pickaxe(&self, inventory: &Inventory) -> Option<ItemKind> {
@@ -431,7 +475,6 @@ pub(crate) fn setup_ui(mut commands: Commands, hud: Res<Hud>) {
                     BackgroundColor(if selected { SLOT_BG_SEL } else { SLOT_BG }),
                     BorderColor::all(if selected { SLOT_EDGE_SEL } else { SLOT_EDGE }),
                 ))
-                .observe(on_slot_press)
                 .observe(on_slot_click)
                 .observe(on_slot_drag_start)
                 .observe(on_slot_drag_end)
@@ -478,27 +521,6 @@ pub(crate) fn setup_ui(mut commands: Commands, hud: Res<Hud>) {
 
 // ----------------------- Перетаскивание предметов -----------------------------
 
-fn on_slot_press(
-    ev: On<PointerPress>,
-    slots: Query<&Slot>,
-    inv: Res<Inventory>,
-    mut sel: ResMut<SelectedSlot>,
-) {
-    if ev.button != PointerButton::Primary {
-        return;
-    }
-    let Ok(slot) = slots.get(ev.entity) else {
-        return;
-    };
-
-    // A berry click consumes the item without switching the active slot.
-    if sel.0 != slot.0
-        && !inv.slots[slot.0].is_some_and(|stack| stack.kind == ResourceKind::Berry.into())
-    {
-        sel.0 = slot.0;
-    }
-}
-
 fn on_slot_click(
     ev: On<PointerClick>,
     slots: Query<&Slot>,
@@ -520,9 +542,9 @@ fn on_slot_click(
         if inv.slots[slot.0].is_some_and(|stack| stack.kind == ResourceKind::Berry.into()) {
             inv.take_one(slot.0);
             stats.eat_berry();
-        } else if inv.slots[slot.0].is_some_and(|stack| stack.kind.is_placeable()) {
-            selected.0 = slot.0;
-            if previews.is_empty() {
+        } else if SelectedSlot::can_select(slot.0, &inv) {
+            selected.select(slot.0, &inv);
+            if selected.item(&inv).is_some_and(ItemKind::is_placeable) && previews.is_empty() {
                 PlacementPreview::begin(&mut commands);
             }
         }
@@ -549,9 +571,29 @@ fn on_slot_drag_end(_: On<PointerDragEnd>, mut drag: ResMut<DragState>) {
     drag.from = None;
 }
 
-fn on_slot_drop(ev: On<PointerDragDrop>, slots: Query<&Slot>, mut inv: ResMut<Inventory>) {
+fn on_slot_drop(
+    ev: On<PointerDragDrop>,
+    slots: Query<&Slot>,
+    mut inv: ResMut<Inventory>,
+    mut selected: ResMut<SelectedSlot>,
+) {
     if let (Ok(to), Ok(from)) = (slots.get(ev.entity), slots.get(ev.dropped)) {
+        let merges = match (inv.slots[from.0], inv.slots[to.0]) {
+            (Some(source), Some(target)) => source.kind == target.kind && source.kind.stackable(),
+            _ => false,
+        };
         inv.move_slot(from.0, to.0);
+        let moved_slot = |index| {
+            if index == from.0 {
+                to.0
+            } else if index == to.0 && !merges {
+                from.0
+            } else {
+                index
+            }
+        };
+        selected.active = selected.active.map(moved_slot);
+        selected.before_placement = selected.before_placement.map(moved_slot);
     }
 }
 
@@ -575,22 +617,31 @@ pub(crate) fn drag_ghost(
     }
 }
 
-/// Выбор слота: клавиши 1..0, колесо мыши (клик по слоту — в on_slot_press).
+/// Выбор слота клавишами 1..0 и колесом мыши.
 pub(crate) fn select_slot(
     keys: Res<ButtonInput<KeyCode>>,
     mut wheel: MessageReader<MouseWheel>,
     mut sel: ResMut<SelectedSlot>,
+    inventory: Res<Inventory>,
+    mut commands: Commands,
+    previews: Query<(), With<PlacementPreview>>,
 ) {
+    let previous = sel.active;
     // колесо мыши: вверх — предыдущий слот, вниз — следующий (по кругу); с Ctrl колесо — это зум
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     for ev in wheel.read() {
         if ctrl {
             continue;
         }
-        if ev.y > 0.0 {
-            sel.0 = (sel.0 + HOTBAR_SLOTS - 1) % HOTBAR_SLOTS;
-        } else if ev.y < 0.0 {
-            sel.0 = (sel.0 + 1) % HOTBAR_SLOTS;
+        if ev.y != 0.0 {
+            let step = if ev.y > 0.0 { HOTBAR_SLOTS - 1 } else { 1 };
+            let first = sel.active.map_or(0, |index| (index + step) % HOTBAR_SLOTS);
+            if let Some(index) = (0..HOTBAR_SLOTS)
+                .map(|offset| (first + offset * step) % HOTBAR_SLOTS)
+                .find(|&index| SelectedSlot::can_select(index, &inventory))
+            {
+                sel.select(index, &inventory);
+            }
         }
     }
     const SLOT_KEYS: [KeyCode; HOTBAR_SLOTS] = [
@@ -606,28 +657,45 @@ pub(crate) fn select_slot(
         KeyCode::Digit0,
     ];
     for (i, k) in SLOT_KEYS.iter().enumerate() {
-        if keys.just_pressed(*k) && sel.0 != i {
-            sel.0 = i;
+        if keys.just_pressed(*k) {
+            sel.select(i, &inventory);
         }
+    }
+    if sel.active != previous
+        && sel.item(&inventory).is_some_and(ItemKind::is_placeable)
+        && previews.is_empty()
+    {
+        PlacementPreview::begin(&mut commands);
     }
 }
 
 pub(crate) fn update_slot_highlight(
     sel: Res<SelectedSlot>,
+    inventory: Res<Inventory>,
     mut slots: Query<(&Slot, &mut BackgroundColor, &mut BorderColor)>,
 ) {
-    if !sel.is_changed() {
+    if !sel.is_changed() && !inventory.is_changed() {
         return;
     }
     for (slot, mut bg, mut border) in &mut slots {
-        let on = slot.0 == sel.0;
+        let on = sel.active == Some(slot.0) && SelectedSlot::can_select(slot.0, &inventory);
         bg.0 = if on { SLOT_BG_SEL } else { SLOT_BG };
         *border = BorderColor::all(if on { SLOT_EDGE_SEL } else { SLOT_EDGE });
     }
 }
 
-pub(crate) fn reset_drag(mut d: ResMut<DragState>) {
+pub(crate) fn reset_drag(
+    mut d: ResMut<DragState>,
+    mut selected: ResMut<SelectedSlot>,
+    inventory: Res<Inventory>,
+) {
     d.from = None;
+    if selected
+        .item(&inventory)
+        .is_some_and(ItemKind::is_placeable)
+    {
+        selected.finish_placement(&inventory);
+    }
 }
 
 /// Курсор над нижним HUD (хотбар и шкалы) — клики там не должны бить.
@@ -734,7 +802,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hotbar_click_consumes_berries_and_previews_campfires() {
+    fn hotbar_keeps_pickaxe_on_resource_click_and_restores_it_after_placement() {
         use bevy::picking::{
             backend::HitData,
             events::Pointer,
@@ -746,7 +814,8 @@ mod tests {
         let mut inventory = Inventory::default();
         assert!(inventory.add(ItemKind::WoodenPickaxe, 1));
         assert!(inventory.add(ResourceKind::Berry, 1));
-        assert!(inventory.add(ItemKind::Campfire, 1));
+        assert!(inventory.add(ItemKind::Campfire, 2));
+        assert!(inventory.add(ResourceKind::Rock, 5));
         world.insert_resource(inventory);
         world.insert_resource(Stats {
             hunger: 50.0,
@@ -755,11 +824,7 @@ mod tests {
         world.insert_resource(State::new(GameState::Playing));
         world.init_resource::<SelectedSlot>();
         world.init_resource::<DragState>();
-        let slot = world
-            .spawn(Slot(1))
-            .observe(on_slot_press)
-            .observe(on_slot_click)
-            .id();
+        let berry_slot = world.spawn(Slot(1)).observe(on_slot_click).id();
         let window = world.spawn_empty().id();
         let pointer = Pointer::new(
             PointerId::Mouse,
@@ -777,21 +842,15 @@ mod tests {
             normal: None,
             extra: None,
         };
-        world.trigger(PointerPress {
-            entity: slot,
-            pointer: pointer.clone(),
-            button: PointerButton::Primary,
-            hit: hit.clone(),
-            count: 1,
-        });
-        world.trigger(PointerClick {
-            entity: slot,
+        let click = |entity, count| PointerClick {
+            entity,
             pointer: pointer.clone(),
             button: PointerButton::Primary,
             hit: hit.clone(),
             duration: Duration::ZERO,
-            count: 1,
-        });
+            count,
+        };
+        world.trigger(click(berry_slot, 1));
 
         let inventory = world.resource::<Inventory>();
         assert!(inventory.slots[1].is_none());
@@ -800,22 +859,32 @@ mod tests {
         );
         assert!(world.resource::<Stats>().hunger > 50.0);
 
+        let stone_slot = world.spawn(Slot(3)).observe(on_slot_click).id();
+        world.trigger(click(stone_slot, 1));
+        assert!(
+            world
+                .resource::<SelectedSlot>()
+                .item(world.resource::<Inventory>())
+                == Some(ItemKind::WoodenPickaxe)
+        );
+
         let campfire_slot = world.spawn(Slot(2)).observe(on_slot_click).id();
         for count in 1..=2 {
-            world.trigger(PointerClick {
-                entity: campfire_slot,
-                pointer: pointer.clone(),
-                button: PointerButton::Primary,
-                hit: hit.clone(),
-                duration: Duration::ZERO,
-                count,
-            });
+            world.trigger(click(campfire_slot, count));
             world.flush();
         }
         let inventory = world.resource::<Inventory>();
         assert!(world.resource::<SelectedSlot>().item(inventory) == Some(ItemKind::Campfire));
-        assert_eq!(inventory.slots[2].unwrap().n, 1);
+        assert_eq!(inventory.slots[2].unwrap().n, 2);
         assert_eq!(world.query::<&PlacementPreview>().iter(&world).count(), 1);
+        world.resource_scope(|world, mut inventory: Mut<Inventory>| {
+            world
+                .resource_mut::<SelectedSlot>()
+                .take_placement(&mut inventory);
+        });
+        let inventory = world.resource::<Inventory>();
+        assert_eq!(inventory.slots[2].unwrap().n, 1);
+        assert!(world.resource::<SelectedSlot>().item(inventory) == Some(ItemKind::WoodenPickaxe));
     }
 
     #[test]

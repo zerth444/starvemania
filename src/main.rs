@@ -76,7 +76,7 @@ fn main() {
         .init_resource::<RunSaves>()
         .init_resource::<SelectedSlot>()
         .init_resource::<DragState>()
-        .insert_resource(CameraZoom(settings.camera_distance))
+        .init_resource::<CameraZoom>()
         .insert_resource(settings)
         .init_resource::<SettingsReturn>()
         .init_resource::<FrameStats>()
