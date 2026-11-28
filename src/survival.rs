@@ -4,9 +4,16 @@
 
 use bevy::prelude::*;
 
-use crate::hud::Notice;
-use crate::lakes::Lakes;
-use crate::player::{Player, PlayerTerrain};
+use crate::berries::BerryBush;
+use crate::campfire::Campfire;
+use crate::crafting::Crafting;
+use crate::hud::{Notice, SelectedSlot};
+use crate::inventory::Inventory;
+use crate::lakes::{Droplet, Lakes, Ripple};
+use crate::player::{AttackState, Player, PlayerTerrain};
+use crate::save::RunSaves;
+use crate::world::Feedback;
+use crate::GameState;
 
 pub(crate) const MAX_STAT: f32 = 100.0;
 
@@ -15,6 +22,8 @@ const HUNGER_DRAIN: f32 = 0.15; // единиц в секунду
 const THIRST_DRAIN: f32 = 0.22;
 const COLD_DRAIN_WATER: f32 = 2.0;
 const COLD_RECOVER: f32 = 2.0;
+const CAMPFIRE_WARMTH: f32 = 3.0;
+const FIRE_DAMAGE_PER_SECOND: f32 = 10.0;
 const HP_DRAIN_PER_EMPTY: f32 = 2.5;
 const HP_REGEN: f32 = 1.0;
 const BERRY_HUNGER: f32 = 12.0;
@@ -86,7 +95,13 @@ impl Stats {
     }
 
     /// Один шаг выживания. Возвращает `true`, если игрок погиб.
-    pub(crate) fn advance(&mut self, dt: f32, water_time: f32) -> bool {
+    pub(crate) fn advance(
+        &mut self,
+        dt: f32,
+        water_time: f32,
+        warm_time: f32,
+        burn_time: f32,
+    ) -> bool {
         if dt <= 0.0 {
             return false;
         }
@@ -95,7 +110,8 @@ impl Stats {
         let land_time = dt - water_time;
         self.thirst =
             (self.thirst + DRINK_RATE * water_time - THIRST_DRAIN * land_time).clamp(0.0, MAX_STAT);
-        self.cold = (self.cold + COLD_RECOVER * land_time - COLD_DRAIN_WATER * water_time)
+        self.cold = (self.cold + COLD_RECOVER * land_time - COLD_DRAIN_WATER * water_time
+            + CAMPFIRE_WARMTH * warm_time)
             .clamp(0.0, MAX_STAT);
 
         let empty = [self.hunger <= 0.0, self.thirst <= 0.0, self.cold <= 0.0]
@@ -103,8 +119,9 @@ impl Stats {
             .filter(|empty| *empty)
             .count() as f32;
 
-        if empty > 0.0 {
-            self.health = (self.health - HP_DRAIN_PER_EMPTY * empty * dt).max(0.0);
+        let damage = HP_DRAIN_PER_EMPTY * empty * dt + FIRE_DAMAGE_PER_SECOND * burn_time;
+        if damage > 0.0 {
+            self.health = (self.health - damage).max(0.0);
         } else if self.hunger > REGEN_THRESHOLD
             && self.thirst > REGEN_THRESHOLD
             && self.cold > REGEN_THRESHOLD
@@ -125,18 +142,34 @@ impl Stats {
 pub(crate) struct SurvivalClock {
     elapsed: f32,
     water_time: f32,
+    warm_time: f32,
+    burn_time: f32,
+}
+
+#[derive(Resource, Default)]
+pub(crate) struct RunEnded {
+    pub(crate) save_error: bool,
 }
 
 pub(crate) fn update_survival(
+    mut commands: Commands,
     time: Res<Time>,
     lakes: Res<Lakes>,
     mut stats: ResMut<Stats>,
-    mut notice: ResMut<Notice>,
-    mut player: Single<&mut Transform, With<Player>>,
-    terrain: PlayerTerrain,
+    player: Single<&Transform, With<Player>>,
+    mut next: ResMut<NextState<GameState>>,
+    fires: Query<(&Transform, &Campfire), Without<Player>>,
     mut clock: Local<SurvivalClock>,
 ) {
-    let in_water = lakes.contains(player.translation.truncate());
+    let position = player.translation.truncate();
+    let in_water = lakes.contains(position);
+    let near_fire = fires
+        .iter()
+        .any(|(tf, fire)| fire.warms(tf.translation.truncate(), position));
+    let in_flames = near_fire
+        && fires
+            .iter()
+            .any(|(tf, fire)| fire.burns(tf.translation.truncate(), position));
     let mut remaining = time.delta_secs();
     while remaining > 0.0 {
         let until_tick = NEEDS_INTERVAL - clock.elapsed;
@@ -145,17 +178,69 @@ pub(crate) fn update_survival(
         if in_water {
             clock.water_time += step;
         }
+        if near_fire {
+            clock.warm_time += step;
+        }
+        if in_flames {
+            clock.burn_time += step;
+        }
         remaining -= step;
         if step == until_tick {
-            let died = stats.advance(NEEDS_INTERVAL, clock.water_time.min(NEEDS_INTERVAL));
+            let died = stats.advance(
+                NEEDS_INTERVAL,
+                clock.water_time.min(NEEDS_INTERVAL),
+                clock.warm_time.min(NEEDS_INTERVAL),
+                clock.burn_time.min(NEEDS_INTERVAL),
+            );
             *clock = SurvivalClock::default();
             if died {
-                player.translation = terrain.spawn_point(&lakes).extend(player.translation.z);
-                notice.show("You died");
+                commands.init_resource::<RunEnded>();
+                next.set(GameState::MainMenu);
                 break;
             }
         }
     }
+}
+
+pub(crate) fn finish_dead_run(
+    mut commands: Commands,
+    mut ended: ResMut<RunEnded>,
+    mut saves: ResMut<RunSaves>,
+    mut inventory: ResMut<Inventory>,
+    mut crafting: ResMut<Crafting>,
+    mut selected: ResMut<SelectedSlot>,
+    mut notice: ResMut<Notice>,
+    player: Single<(&mut Transform, &mut AttackState), With<Player>>,
+    mut camera: Single<&mut Transform, (With<Camera2d>, Without<Player>)>,
+    terrain: PlayerTerrain,
+    lakes: Res<Lakes>,
+    transient: Query<Entity, Or<(With<Campfire>, With<Ripple>, With<Droplet>)>>,
+    mut bushes: Query<&mut BerryBush>,
+    mut feedback: Query<&mut Feedback>,
+) {
+    if let Err(error) = saves.end_run() {
+        ended.save_error = true;
+        error!("Could not mark the dead run's save as ended: {error}");
+    }
+    *inventory = Inventory::default();
+    *crafting = Crafting::default();
+    *selected = SelectedSlot::default();
+    *notice = Notice::default();
+    for entity in &transient {
+        commands.entity(entity).despawn();
+    }
+    for mut bush in &mut bushes {
+        *bush = BerryBush::default();
+    }
+    for mut feedback in &mut feedback {
+        feedback.shake = 0.0;
+        feedback.pulse = 0.0;
+    }
+    let pos = terrain.spawn_point(&lakes);
+    let (mut transform, mut attack) = player.into_inner();
+    *transform = Transform::from_translation(pos.extend(10.0 - pos.y * 0.001));
+    *attack = AttackState::default();
+    camera.translation = pos.extend(camera.translation.z);
 }
 
 #[cfg(test)]
@@ -164,11 +249,40 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn fatal_damage_returns_to_main_menu_without_respawning() {
+        let mut world = World::new();
+        world.init_resource::<Lakes>();
+        world.init_resource::<NextState<GameState>>();
+        world.insert_resource(Stats {
+            health: 1.0,
+            hunger: 0.0,
+            ..default()
+        });
+        let mut time = Time::<()>::default();
+        time.advance_by(Duration::from_secs_f32(NEEDS_INTERVAL));
+        world.insert_resource(time);
+        let start = Vec3::new(35.0, 60.0, 10.0);
+        let player = world
+            .spawn((Player, Transform::from_translation(start)))
+            .id();
+
+        world.run_system_cached(update_survival).unwrap();
+        assert!(matches!(
+            world.resource::<NextState<GameState>>(),
+            NextState::Pending(GameState::MainMenu)
+                | NextState::PendingIfDifferent(GameState::MainMenu)
+        ));
+        assert!(world.contains_resource::<RunEnded>());
+        assert_eq!(world.get::<Transform>(player).unwrap().translation, start);
+    }
+
+    #[test]
     fn hunger_and_thirst_only_change_when_the_interval_elapses() {
         let mut world = World::new();
         world.init_resource::<Stats>();
         world.init_resource::<Lakes>();
         world.init_resource::<Notice>();
+        world.init_resource::<NextState<GameState>>();
         world.insert_resource(Time::<()>::default());
         world.spawn((Player, Transform::default()));
 
@@ -190,20 +304,20 @@ mod tests {
     #[test]
     fn needs_drain_and_water_restores_thirst_but_cools() {
         let mut stats = Stats::default();
-        stats.advance(10.0, 0.0);
+        stats.advance(10.0, 0.0, 0.0, 0.0);
         assert!(stats.hunger < MAX_STAT);
         assert!(stats.thirst < MAX_STAT);
         assert_eq!(stats.cold, MAX_STAT);
 
         stats.thirst = 50.0;
         stats.cold = MAX_STAT;
-        stats.advance(2.0, 2.0);
+        stats.advance(2.0, 2.0, 0.0, 0.0);
         assert!(stats.thirst > 50.0);
         assert_eq!(stats.cold, MAX_STAT - 4.0);
 
         // A brief dip must not count as three full seconds in water.
         stats.cold = MAX_STAT;
-        stats.advance(3.0, 0.25);
+        stats.advance(3.0, 0.25, 0.0, 0.0);
         assert_eq!(stats.cold, MAX_STAT);
     }
 
@@ -215,7 +329,7 @@ mod tests {
             thirst: 50.0,
             cold: 50.0,
         };
-        assert!(!stats.advance(1.0, 0.0));
+        assert!(!stats.advance(1.0, 0.0, 0.0, 0.0));
         assert!(stats.health < 10.0);
 
         let mut dying = Stats {
@@ -224,7 +338,16 @@ mod tests {
             thirst: 0.0,
             cold: 0.0,
         };
-        assert!(dying.advance(1.0, 0.0));
+        assert!(dying.advance(1.0, 0.0, 0.0, 0.0));
         assert_eq!(dying, Stats::default());
+    }
+
+    #[test]
+    fn campfire_damage_only_counts_time_in_the_flames() {
+        let mut stats = Stats::default();
+        assert!(!stats.advance(3.0, 0.0, 3.0, 0.0));
+        assert_eq!(stats.health, MAX_STAT);
+        assert!(!stats.advance(3.0, 0.0, 3.0, 0.5));
+        assert_eq!(stats.health, MAX_STAT - 5.0);
     }
 }

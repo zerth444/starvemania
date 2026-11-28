@@ -4,6 +4,7 @@
 
 mod berries;
 mod camera;
+mod campfire;
 mod crafting;
 mod hud;
 mod inventory;
@@ -22,7 +23,10 @@ use bevy::window::WindowResolution;
 
 use berries::update_berry_bushes;
 use camera::{camera_follow, camera_zoom, setup_camera, CameraZoom};
-use crafting::{advance_crafting, setup_crafting, update_craft_slot, Crafting};
+use campfire::{place_campfire, setup_campfire, update_campfires};
+use crafting::{
+    advance_crafting, setup_crafting, update_craft_slot, update_crafting_progress, Crafting,
+};
 use hud::{
     drag_ghost, reset_drag, select_slot, setup_ui, update_notice, update_slot_highlight,
     update_stat_bars, update_ui, DragState, Notice, SelectedSlot,
@@ -35,12 +39,13 @@ use player::{
     advance_swing, aim_player, animate_hands, attack_input, move_player, player_shadow_follow,
     setup_player,
 };
+use save::RunSaves;
 use settings::{
     apply_window_settings, limit_frame_rate, refresh_setting_labels, refresh_sliders,
     save_settings_on_exit, setup_overlay, spawn_settings_menu, update_overlay, FrameLimiter,
     FrameStats, Settings, SettingsReturn,
 };
-use survival::{update_survival, Stats};
+use survival::{finish_dead_run, update_survival, RunEnded, Stats};
 use visuals::setup_shared;
 use world::{extend_forest, resource_feedback, setup_world, y_sort, Rng};
 
@@ -71,6 +76,7 @@ fn main() {
         .init_resource::<Inventory>()
         .init_resource::<Crafting>()
         .init_resource::<Stats>()
+        .init_resource::<RunSaves>()
         .init_resource::<SelectedSlot>()
         .init_resource::<DragState>()
         .insert_resource(CameraZoom(settings.camera_distance))
@@ -84,6 +90,7 @@ fn main() {
             Startup,
             (
                 setup_shared,
+                setup_campfire,
                 setup_lakes,
                 setup_world,
                 setup_player,
@@ -104,6 +111,7 @@ fn main() {
                 advance_crafting,
                 attack_input,
                 advance_swing,
+                (update_campfires, place_campfire).chain(),
                 update_berry_bushes,
                 animate_hands,
                 resource_feedback,
@@ -126,12 +134,13 @@ fn main() {
         )
         .add_systems(
             PostUpdate,
-            extend_forest.before(bevy::transform::TransformSystems::Propagate),
+            (extend_forest, update_crafting_progress)
+                .before(bevy::transform::TransformSystems::Propagate),
         )
         .add_systems(
             Update,
             (
-                toggle_menu,
+                toggle_menu.before(update_survival),
                 drag_ghost,
                 update_overlay,
                 apply_window_settings,
@@ -150,7 +159,15 @@ fn main() {
                 .run_if(in_state(GameState::Playing)),
         )
         .add_systems(Last, limit_frame_rate)
-        .add_systems(OnEnter(GameState::MainMenu), (spawn_main_menu, reset_drag))
+        .add_systems(
+            OnEnter(GameState::MainMenu),
+            (
+                finish_dead_run.run_if(resource_exists::<RunEnded>),
+                spawn_main_menu,
+                reset_drag,
+            )
+                .chain(),
+        )
         .add_systems(OnEnter(GameState::Menu), (spawn_menu, reset_drag))
         .add_systems(OnEnter(GameState::Settings), spawn_settings_menu)
         .add_systems(OnExit(GameState::Settings), save_settings_on_exit)

@@ -7,6 +7,7 @@ use bevy::picking::Pickable;
 use bevy::prelude::*;
 use bevy::text::{Font, FontSize, FontSource};
 
+use crate::campfire::CampfirePreview;
 use crate::inventory::{Inventory, ItemKind, HOTBAR_SLOTS};
 use crate::survival::{StatKind, Stats};
 use crate::visuals::{
@@ -129,9 +130,13 @@ impl Notice {
 }
 
 #[derive(Resource, Default)]
-pub(crate) struct SelectedSlot(usize);
+pub(crate) struct SelectedSlot(pub(crate) usize);
 
 impl SelectedSlot {
+    pub(crate) fn holds_campfire(&self, inventory: &Inventory) -> bool {
+        inventory.slots[self.0].is_some_and(|stack| stack.kind == ItemKind::Campfire)
+    }
+
     pub(crate) fn holds_pickaxe(&self, inventory: &Inventory) -> bool {
         inventory.slots[self.0].is_some_and(|stack| stack.kind == ItemKind::WoodenPickaxe)
     }
@@ -144,6 +149,7 @@ fn icon_for(hud: &Hud, kind: ItemKind) -> Handle<Image> {
         ItemKind::Resource(ResourceKind::Gold) => hud.gold.clone(),
         ItemKind::Resource(ResourceKind::Berry) => hud.berry.clone(),
         ItemKind::WoodenPickaxe => hud.wooden_pickaxe.clone(),
+        ItemKind::Campfire => hud.campfire.clone(),
     }
 }
 
@@ -474,6 +480,9 @@ fn on_slot_click(
     state: Res<State<GameState>>,
     mut inv: ResMut<Inventory>,
     mut stats: ResMut<Stats>,
+    mut selected: ResMut<SelectedSlot>,
+    mut commands: Commands,
+    previews: Query<(), With<CampfirePreview>>,
 ) {
     if ev.button != PointerButton::Primary
         || drag.from.is_some()
@@ -485,6 +494,11 @@ fn on_slot_click(
         if inv.slots[slot.0].is_some_and(|stack| stack.kind == ResourceKind::Berry.into()) {
             inv.take_one(slot.0);
             stats.eat_berry();
+        } else if inv.slots[slot.0].is_some_and(|stack| stack.kind == ItemKind::Campfire) {
+            selected.0 = slot.0;
+            if previews.is_empty() {
+                CampfirePreview::begin(&mut commands);
+            }
         }
     }
 }
@@ -669,7 +683,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clicking_a_berry_consumes_it_without_unequipping_the_pickaxe() {
+    fn hotbar_click_consumes_berries_and_previews_campfires() {
         use bevy::picking::{
             backend::HitData,
             events::Pointer,
@@ -681,6 +695,7 @@ mod tests {
         let mut inventory = Inventory::default();
         assert!(inventory.add(ItemKind::WoodenPickaxe, 1));
         assert!(inventory.add(ResourceKind::Berry, 1));
+        assert!(inventory.add(ItemKind::Campfire, 1));
         world.insert_resource(inventory);
         world.insert_resource(Stats {
             hunger: 50.0,
@@ -720,9 +735,9 @@ mod tests {
         });
         world.trigger(PointerClick {
             entity: slot,
-            pointer,
+            pointer: pointer.clone(),
             button: PointerButton::Primary,
-            hit,
+            hit: hit.clone(),
             duration: Duration::ZERO,
             count: 1,
         });
@@ -731,6 +746,23 @@ mod tests {
         assert!(inventory.slots[1].is_none());
         assert!(world.resource::<SelectedSlot>().holds_pickaxe(inventory));
         assert!(world.resource::<Stats>().hunger > 50.0);
+
+        let campfire_slot = world.spawn(Slot(2)).observe(on_slot_click).id();
+        for count in 1..=2 {
+            world.trigger(PointerClick {
+                entity: campfire_slot,
+                pointer: pointer.clone(),
+                button: PointerButton::Primary,
+                hit: hit.clone(),
+                duration: Duration::ZERO,
+                count,
+            });
+            world.flush();
+        }
+        let inventory = world.resource::<Inventory>();
+        assert!(world.resource::<SelectedSlot>().holds_campfire(inventory));
+        assert_eq!(inventory.slots[2].unwrap().n, 1);
+        assert_eq!(world.query::<&CampfirePreview>().iter(&world).count(), 1);
     }
 
     #[test]

@@ -6,9 +6,9 @@ use bevy::ui_widgets::{Activate, Button as UiButton};
 
 use crate::inventory::Inventory;
 use crate::player::{Player, PLAYER_R};
-use crate::save::{load_game, save_game};
+use crate::save::RunSaves;
 use crate::settings::SettingsReturn;
-use crate::survival::Stats;
+use crate::survival::{RunEnded, Stats};
 use crate::visuals::HUD_FONT;
 use crate::world::WORLD_HALF;
 use crate::GameState;
@@ -88,7 +88,17 @@ pub(crate) fn spawn_menu(mut commands: Commands, mut fonts: ResMut<Assets<Font>>
         });
 }
 
-pub(crate) fn spawn_main_menu(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
+pub(crate) fn spawn_main_menu(
+    mut commands: Commands,
+    mut fonts: ResMut<Assets<Font>>,
+    ended: Option<Res<RunEnded>>,
+) {
+    let status = match ended.as_deref() {
+        Some(ended) if ended.save_error => "You died. Run ended. Could not update the save file.",
+        Some(_) => "You died. Run ended.",
+        None => "",
+    };
+    commands.remove_resource::<RunEnded>();
     let font = fonts.add(Font::from_bytes(HUD_FONT.to_vec()));
     commands
         .spawn((
@@ -127,7 +137,7 @@ pub(crate) fn spawn_main_menu(mut commands: Commands, mut fonts: ResMut<Assets<F
             menu_button(p, "Settings", &font, on_settings);
             menu_button(p, "Quit", &font, on_quit);
             p.spawn((
-                Text::new(""),
+                Text::new(status),
                 TextFont {
                     font: FontSource::Handle(font.clone()),
                     font_size: FontSize::Px(16.0),
@@ -214,11 +224,12 @@ fn on_main_load(
     mut inv: ResMut<Inventory>,
     mut crafting: ResMut<crate::crafting::Crafting>,
     mut stats: ResMut<Stats>,
+    mut saves: ResMut<RunSaves>,
     mut player: Single<&mut Transform, With<Player>>,
     mut next: ResMut<NextState<GameState>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
 ) {
-    match load_game() {
+    match saves.load() {
         Some((loaded, pos, loaded_stats)) => {
             *inv = loaded;
             *crafting = Default::default();
@@ -241,10 +252,11 @@ fn on_save(
     _: On<Activate>,
     inv: Res<Inventory>,
     stats: Res<Stats>,
+    saves: Res<RunSaves>,
     player: Single<&Transform, With<Player>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
 ) {
-    let msg = match save_game(&inv, player.translation.truncate(), &stats) {
+    let msg = match saves.save(&inv, player.translation.truncate(), &stats) {
         Ok(_) => "Saved!",
         Err(_) => "Save failed (IO error)",
     };
@@ -258,10 +270,11 @@ fn on_load(
     mut inv: ResMut<Inventory>,
     mut crafting: ResMut<crate::crafting::Crafting>,
     mut stats: ResMut<Stats>,
+    mut saves: ResMut<RunSaves>,
     mut player: Single<&mut Transform, With<Player>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
 ) {
-    match load_game() {
+    match saves.load() {
         Some((loaded, pos, loaded_stats)) => {
             *inv = loaded;
             *crafting = Default::default();

@@ -1,10 +1,74 @@
 use bevy::prelude::*;
+use std::collections::HashSet;
+use std::hash::{BuildHasher, RandomState};
+use std::io::{self, Write};
 
 use crate::inventory::{Inventory, ItemKind, Stack, HOTBAR_SLOTS};
 use crate::survival::{Stats, MAX_STAT};
 use crate::world::ResourceKind;
 
 const SAVE_FILE: &str = "starvemania_save.txt";
+
+#[derive(Resource)]
+pub(crate) struct RunSaves {
+    current: u64,
+    ended: HashSet<u64>,
+}
+
+impl Default for RunSaves {
+    fn default() -> Self {
+        Self {
+            current: new_run_id(),
+            ended: HashSet::new(),
+        }
+    }
+}
+
+impl RunSaves {
+    pub(crate) fn end_run(&mut self) -> io::Result<()> {
+        let ended = self.current;
+        self.ended.insert(ended);
+        self.current = new_run_id();
+        let text = match std::fs::read_to_string(SAVE_FILE) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        if saved_run_id(&text) == ended {
+            let mut file = std::fs::OpenOptions::new().append(true).open(SAVE_FILE)?;
+            file.write_all(b"\nended=1\n")?;
+            file.sync_data()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn save(&self, inv: &Inventory, pos: Vec2, stats: &Stats) -> io::Result<()> {
+        let mut text = format!("run={}\n", self.current);
+        text.push_str(&format_save(inv, pos, stats));
+        std::fs::write(SAVE_FILE, text)
+    }
+
+    pub(crate) fn load(&mut self) -> Option<(Inventory, Vec2, Stats)> {
+        let text = std::fs::read_to_string(SAVE_FILE).ok()?;
+        let id = saved_run_id(&text);
+        if self.ended.contains(&id) {
+            return None;
+        }
+        let data = parse_save(&text)?;
+        self.current = id;
+        Some(data)
+    }
+}
+
+fn new_run_id() -> u64 {
+    RandomState::new().hash_one(0_u8).max(1)
+}
+
+fn saved_run_id(text: &str) -> u64 {
+    text.lines()
+        .find_map(|line| line.strip_prefix("run=")?.parse().ok())
+        .unwrap_or(0)
+}
 
 fn kind_name(k: ItemKind) -> &'static str {
     match k {
@@ -13,6 +77,7 @@ fn kind_name(k: ItemKind) -> &'static str {
         ItemKind::Resource(ResourceKind::Gold) => "gold",
         ItemKind::Resource(ResourceKind::Berry) => "berry",
         ItemKind::WoodenPickaxe => "wooden_pickaxe",
+        ItemKind::Campfire => "campfire",
     }
 }
 
@@ -23,12 +88,9 @@ fn kind_from(name: &str) -> Option<ItemKind> {
         "gold" => Some(ResourceKind::Gold.into()),
         "berry" => Some(ResourceKind::Berry.into()),
         "wooden_pickaxe" => Some(ItemKind::WoodenPickaxe),
+        "campfire" => Some(ItemKind::Campfire),
         _ => None,
     }
-}
-
-pub(crate) fn save_game(inv: &Inventory, pos: Vec2, stats: &Stats) -> std::io::Result<()> {
-    std::fs::write(SAVE_FILE, format_save(inv, pos, stats))
 }
 
 fn format_save(inv: &Inventory, pos: Vec2, stats: &Stats) -> String {
@@ -44,11 +106,6 @@ fn format_save(inv: &Inventory, pos: Vec2, stats: &Stats) -> String {
     out
 }
 
-pub(crate) fn load_game() -> Option<(Inventory, Vec2, Stats)> {
-    let text = std::fs::read_to_string(SAVE_FILE).ok()?;
-    parse_save(&text)
-}
-
 fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats)> {
     let mut inv = Inventory::default();
     let mut stats = Stats::default();
@@ -59,6 +116,7 @@ fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats)> {
         };
         let (k, v) = (k.trim(), v.trim());
         match k {
+            "ended" if v == "1" => return None,
             "x" => x = v.parse().ok()?,
             "y" => y = v.parse().ok()?,
             "health" => stats.health = v.parse().ok()?,
@@ -104,6 +162,14 @@ fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ended_save_cannot_be_loaded() {
+        let data = "run=42\nx=1\ny=2\nhealth=80\n";
+        assert_eq!(saved_run_id(data), 42);
+        assert!(parse_save(data).is_some());
+        assert!(parse_save(&format!("{data}ended=1\n")).is_none());
+    }
 
     #[test]
     fn berry_and_gold_stacks_round_trip_and_legacy_saves_still_load() {

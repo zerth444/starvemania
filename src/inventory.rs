@@ -8,6 +8,7 @@ pub(crate) const HOTBAR_SLOTS: usize = 10;
 pub(crate) enum ItemKind {
     Resource(ResourceKind),
     WoodenPickaxe,
+    Campfire,
 }
 
 impl From<ResourceKind> for ItemKind {
@@ -18,7 +19,7 @@ impl From<ResourceKind> for ItemKind {
 
 impl ItemKind {
     pub(crate) fn stackable(self) -> bool {
-        matches!(self, Self::Resource(_))
+        matches!(self, Self::Resource(_) | Self::Campfire)
     }
 }
 

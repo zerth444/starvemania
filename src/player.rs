@@ -6,7 +6,7 @@ use std::hash::{BuildHasher, RandomState};
 
 use crate::berries::BerryBush;
 use crate::crafting::Crafting;
-use crate::hud::{DragState, Notice, SelectedSlot, cursor_over_hotbar};
+use crate::hud::{cursor_over_hotbar, DragState, Notice, SelectedSlot};
 use crate::inventory::Inventory;
 use crate::lakes::{Lakes, WATER_SPEED_MUL};
 use crate::settings::Settings;
@@ -52,6 +52,16 @@ pub(crate) struct AttackState {
     next_hand: f32,
 }
 
+impl Default for AttackState {
+    fn default() -> Self {
+        Self {
+            cooldown: 0.0,
+            swing: None,
+            next_hand: -1.0,
+        }
+    }
+}
+
 #[derive(Component)]
 pub(crate) struct Hand {
     side: f32,
@@ -70,7 +80,7 @@ pub(crate) struct PlayerTerrain<'w, 's> {
             &'static Collider,
             Option<&'static Resource>,
         ),
-        Without<Player>,
+        (Without<Player>, Without<Camera2d>),
     >,
 }
 
@@ -109,11 +119,7 @@ pub(crate) fn setup_player(
         .spawn((
             Player,
             Collider { radius: PLAYER_R },
-            AttackState {
-                cooldown: 0.0,
-                swing: None,
-                next_hand: -1.0,
-            },
+            AttackState::default(),
             Transform::from_translation(pos.extend(10.0 - pos.y * 0.001)),
             Visibility::default(),
         ))
@@ -285,6 +291,7 @@ pub(crate) fn attack_input(
 ) {
     atk.cooldown = (atk.cooldown - time.delta_secs()).max(0.0);
     let blocked = drag.from.is_some()
+        || selected.holds_campfire(&inventory)
         || cursor_over_hotbar(&window)
         || crafting.blocks_attack(&window, &inventory, &settings);
     if !blocked && mouse.pressed(MouseButton::Left) && atk.cooldown <= 0.0 && atk.swing.is_none() {

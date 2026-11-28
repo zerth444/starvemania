@@ -18,8 +18,8 @@ const BUSH_COUNT: usize = 12;
 const COL_GRASS: Color = Color::srgb(0.17, 0.32, 0.19);
 const FOREST_CHUNK: f32 = 640.0;
 const TREES_PER_ROW: i32 = 8;
-// Keep crowns above players while preserving depth order within the forest.
-const TREE_DRAW_OFFSET: f32 = 4.0;
+// Keep resources above players while preserving their relative depth order.
+const RESOURCE_DRAW_OFFSET: f32 = 4.0;
 
 #[derive(Component)]
 pub(crate) struct Ground;
@@ -334,7 +334,7 @@ fn resource_placements(rng: &mut Rng, lakes: &[Lake]) -> Vec<(ResourceSpawn, Vec
 }
 
 fn spawn_resource(commands: &mut Commands, sh: &Shared, resource: ResourceSpawn, pos: Vec2) {
-    let root_z = world_depth(pos.y, Some(resource.kind));
+    let root_z = world_depth(pos.y, true);
     let mut root = commands.spawn((
         Resource {
             kind: resource.kind,
@@ -499,9 +499,7 @@ fn spawn_forest_chunk(commands: &mut Commands, sh: &Shared, chunk: IVec2, origin
                     };
                     let size = rng.range(112.0, 145.0);
                     let mut tree = trees.spawn((
-                        Transform::from_translation(
-                            pos.extend(world_depth(pos.y, Some(ResourceKind::Tree))),
-                        ),
+                        Transform::from_translation(pos.extend(world_depth(pos.y, true))),
                         Visibility::Inherited,
                     ));
                     // The row bordering playable ground can be harvested with the usual swing.
@@ -685,10 +683,10 @@ pub(crate) fn resource_feedback(
     }
 }
 
-fn world_depth(y: f32, kind: Option<ResourceKind>) -> f32 {
+fn world_depth(y: f32, is_resource: bool) -> f32 {
     let ground_depth = 10.0 - y * 0.001;
-    if kind == Some(ResourceKind::Tree) {
-        ground_depth + TREE_DRAW_OFFSET
+    if is_resource {
+        ground_depth + RESOURCE_DRAW_OFFSET
     } else {
         ground_depth
     }
@@ -698,7 +696,7 @@ pub(crate) fn y_sort(
     mut q: Query<(&mut Transform, Option<&Resource>), Or<(With<Player>, With<Resource>)>>,
 ) {
     for (mut tf, resource) in &mut q {
-        tf.translation.z = world_depth(tf.translation.y, resource.map(|res| res.kind));
+        tf.translation.z = world_depth(tf.translation.y, resource.is_some());
     }
 }
 
@@ -707,11 +705,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tree_crowns_draw_over_the_player_from_both_sides() {
+    fn every_resource_draws_over_the_player_from_both_sides() {
+        let mut world = World::new();
         for y in [-WORLD_HALF, WORLD_HALF] {
-            let tree = world_depth(y, Some(ResourceKind::Tree));
-            let player = world_depth(-y, None);
-            assert!(tree - 0.012 > player + 0.02);
+            let player = world
+                .spawn((Player, Transform::from_xyz(0.0, -y, 0.0)))
+                .id();
+            let resources = [
+                ResourceKind::Tree,
+                ResourceKind::Rock,
+                ResourceKind::Gold,
+                ResourceKind::Berry,
+            ]
+            .map(|kind| {
+                world
+                    .spawn((Resource { kind }, Transform::from_xyz(0.0, y, 0.0)))
+                    .id()
+            });
+            world.run_system_cached(y_sort).unwrap();
+            let player_depth = world.get::<Transform>(player).unwrap().translation.z;
+            for entity in resources {
+                let resource_depth = world.get::<Transform>(entity).unwrap().translation.z;
+                assert!(resource_depth - 0.012 > player_depth + 0.02);
+            }
         }
     }
 
@@ -885,11 +901,9 @@ mod tests {
                     .count();
                 assert_eq!(count, expected);
             }
-            assert!(
-                placements
-                    .iter()
-                    .any(|(resource, _)| resource.branch_reach.is_some())
-            );
+            assert!(placements
+                .iter()
+                .any(|(resource, _)| resource.branch_reach.is_some()));
             assert!(placements.iter().any(|(resource, _)| {
                 resource.kind == ResourceKind::Tree && resource.branch_reach.is_none()
             }));

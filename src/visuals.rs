@@ -25,6 +25,7 @@ const COL_EYE: Color = Color::srgb(0.07, 0.07, 0.09);
 
 #[derive(Resource)]
 pub(crate) struct Hud {
+    pub(crate) campfire: Handle<Image>,
     pub(crate) wood: Handle<Image>,
     pub(crate) stone: Handle<Image>,
     pub(crate) gold: Handle<Image>,
@@ -277,7 +278,11 @@ fn sd_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> f32 {
     let d3 = cross(a - c, p - c);
     let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
     let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
-    if has_neg && has_pos { d } else { -d }
+    if has_neg && has_pos {
+        d
+    } else {
+        -d
+    }
 }
 
 fn sd_round_box(p: Vec2, half: Vec2, radius: f32) -> f32 {
@@ -368,6 +373,26 @@ fn make_berry_icon() -> Image {
     cv.into_image()
 }
 
+pub(crate) fn make_campfire_image(with_flame: bool) -> Image {
+    let mut cv = Canvas::new(ICON_PX);
+    let center = Vec2::splat(48.0);
+    for (start, end) in [
+        (Vec2::new(32.0, 14.0), Vec2::new(62.0, 84.0)),
+        (Vec2::new(59.0, 8.0), Vec2::new(40.0, 87.0)),
+    ] {
+        cv.paint(rgb(0x51351F, 1.0), |p| sd_capsule(p, start, end, 7.0));
+        cv.paint(rgb(0x85522F, 1.0), |p| {
+            sd_capsule(p, start.lerp(end, 0.13), start.lerp(end, 0.86), 5.0)
+        });
+    }
+    if with_flame {
+        for (radius, color) in crate::campfire::FLAME_LAYERS {
+            cv.paint(rgb(color, 1.0), |p| sd_circle(p, center, radius));
+        }
+    }
+    cv.into_image()
+}
+
 fn make_wooden_pickaxe_image(inventory_icon: bool) -> Image {
     let mut cv = Canvas::new(ICON_PX);
     let (grip, head_offset, outline) = if inventory_icon {
@@ -414,7 +439,11 @@ fn make_wooden_pickaxe_image(inventory_icon: bool) -> Image {
                 inside ^= p.x < crossing_x;
             }
         }
-        if inside { -distance } else { distance }
+        if inside {
+            -distance
+        } else {
+            distance
+        }
     };
     cv.paint(rgb(0x53483D, 1.0), |p| head(p) - 1.5);
     cv.paint(rgb(0xA29480, 1.0), head);
@@ -609,6 +638,7 @@ pub(crate) fn setup_shared(
         wood: images.add(make_wood_icon()),
         stone: images.add(make_mineral_icon(false)),
         gold: images.add(make_mineral_icon(true)),
+        campfire: images.add(make_campfire_image(true)),
         wooden_pickaxe: images.add(make_wooden_pickaxe_image(true)),
         held_wooden_pickaxe: images.add(make_wooden_pickaxe_image(false)),
         berry: images.add(make_berry_icon()),
