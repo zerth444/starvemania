@@ -15,8 +15,11 @@ const ZOOM_SMOOTH: f32 = 9.0; // скорость плавного перехо�
 #[derive(Resource)]
 pub(crate) struct CameraZoom(pub(crate) f32);
 
-pub(crate) fn setup_camera(mut commands: Commands) {
-    commands.spawn(Camera2d);
+pub(crate) fn setup_camera(mut commands: Commands, player: Single<&Transform, With<Player>>) {
+    commands.spawn((
+        Camera2d,
+        Transform::from_translation(player.translation.truncate().extend(0.0)),
+    ));
 }
 
 pub(crate) fn camera_follow(

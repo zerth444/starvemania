@@ -29,6 +29,7 @@ pub(crate) struct Hud {
     pub(crate) stone: Handle<Image>,
     pub(crate) gold: Handle<Image>,
     pub(crate) wooden_pickaxe: Handle<Image>,
+    pub(crate) held_wooden_pickaxe: Handle<Image>,
     pub(crate) berry: Handle<Image>,
     pub(crate) stats: [StatArt; 4],
     pub(crate) font: Handle<Font>,
@@ -276,11 +277,7 @@ fn sd_triangle(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> f32 {
     let d3 = cross(a - c, p - c);
     let has_neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
     let has_pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
-    if has_neg && has_pos {
-        d
-    } else {
-        -d
-    }
+    if has_neg && has_pos { d } else { -d }
 }
 
 fn sd_round_box(p: Vec2, half: Vec2, radius: f32) -> f32 {
@@ -371,28 +368,72 @@ fn make_berry_icon() -> Image {
     cv.into_image()
 }
 
-fn make_wooden_pickaxe_icon() -> Image {
+fn make_wooden_pickaxe_image(inventory_icon: bool) -> Image {
     let mut cv = Canvas::new(ICON_PX);
-    let grip = Vec2::new(27.0, 76.0);
-    let socket = Vec2::new(55.0, 40.0);
-    for (radius, color) in [(7.0, 0x53351F), (4.6, 0xAA763F)] {
+    let (grip, head_offset, outline) = if inventory_icon {
+        (
+            Vec2::new(19.0, 77.0),
+            Vec2::new(2.0, -21.0),
+            [
+                Vec2::new(37.0, 40.0),
+                Vec2::new(49.0, 42.0),
+                Vec2::new(60.0, 50.0),
+                Vec2::new(83.0, 74.0),
+                Vec2::new(55.0, 61.0),
+                Vec2::new(40.0, 56.0),
+                Vec2::new(34.0, 51.0),
+            ],
+        )
+    } else {
+        (
+            Vec2::new(27.0, 76.0),
+            Vec2::ZERO,
+            [
+                Vec2::new(37.0, 42.0),
+                Vec2::new(50.0, 47.0),
+                Vec2::new(62.0, 58.0),
+                Vec2::new(72.0, 72.0),
+                Vec2::new(81.0, 91.0),
+                Vec2::new(42.0, 59.0),
+                Vec2::new(34.0, 51.0),
+            ],
+        )
+    };
+    let socket = Vec2::new(43.0, 51.0) + head_offset;
+    for (radius, color) in [(5.5, 0x533D2F), (3.5, 0xA37951)] {
         cv.paint(rgb(color, 1.0), |p| sd_capsule(p, grip, socket, radius));
     }
-    let head = [
-        Vec2::new(30.0, 24.0),
-        Vec2::new(53.0, 31.0),
-        Vec2::new(69.0, 45.0),
-        Vec2::new(77.0, 64.0),
-    ];
-    for (radius, color) in [(9.0, 0x684022), (6.0, 0xBD8A50)] {
-        for segment in head.windows(2) {
-            cv.paint(rgb(color, 1.0), |p| {
-                sd_capsule(p, segment[0], segment[1], radius)
-            });
+    let head = |p: Vec2| {
+        let p = p - head_offset;
+        let mut distance = f32::INFINITY;
+        let mut inside = false;
+        for (a, b) in outline.into_iter().zip(outline.into_iter().cycle().skip(1)) {
+            distance = distance.min(sd_capsule(p, a, b, 0.0));
+            if (a.y > p.y) != (b.y > p.y) {
+                let crossing_x = a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y);
+                inside ^= p.x < crossing_x;
+            }
         }
-    }
-    cv.paint(rgb(0xDAC18B, 1.0), |p| {
-        sd_capsule(p, Vec2::new(48.0, 38.0), Vec2::new(56.0, 45.0), 2.3)
+        if inside { -distance } else { distance }
+    };
+    cv.paint(rgb(0x53483D, 1.0), |p| head(p) - 1.5);
+    cv.paint(rgb(0xA29480, 1.0), head);
+    cv.paint(rgb(0xC1B39D, 1.0), |p| {
+        sd_capsule(
+            p - head_offset,
+            Vec2::new(46.0, 48.0),
+            Vec2::new(64.0, 65.0),
+            2.0,
+        )
+        .max(head(p))
+    });
+    cv.paint(rgb(0x76583D, 1.0), |p| {
+        sd_capsule(
+            p - head_offset,
+            Vec2::new(39.0, 49.0),
+            Vec2::new(47.0, 55.0),
+            2.4,
+        )
     });
     cv.into_image()
 }
@@ -568,7 +609,8 @@ pub(crate) fn setup_shared(
         wood: images.add(make_wood_icon()),
         stone: images.add(make_mineral_icon(false)),
         gold: images.add(make_mineral_icon(true)),
-        wooden_pickaxe: images.add(make_wooden_pickaxe_icon()),
+        wooden_pickaxe: images.add(make_wooden_pickaxe_image(true)),
+        held_wooden_pickaxe: images.add(make_wooden_pickaxe_image(false)),
         berry: images.add(make_berry_icon()),
         stats,
         font: fonts.add(Font::from_bytes(HUD_FONT.to_vec())),

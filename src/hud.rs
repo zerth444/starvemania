@@ -446,7 +446,12 @@ pub(crate) fn setup_ui(mut commands: Commands, hud: Res<Hud>) {
 
 // ----------------------- Перетаскивание предметов -----------------------------
 
-fn on_slot_press(ev: On<PointerPress>, slots: Query<&Slot>, mut sel: ResMut<SelectedSlot>) {
+fn on_slot_press(
+    ev: On<PointerPress>,
+    slots: Query<&Slot>,
+    inv: Res<Inventory>,
+    mut sel: ResMut<SelectedSlot>,
+) {
     if ev.button != PointerButton::Primary {
         return;
     }
@@ -454,7 +459,10 @@ fn on_slot_press(ev: On<PointerPress>, slots: Query<&Slot>, mut sel: ResMut<Sele
         return;
     };
 
-    if sel.0 != slot.0 {
+    // A berry click consumes the item without switching the active slot.
+    if sel.0 != slot.0
+        && !inv.slots[slot.0].is_some_and(|stack| stack.kind == ResourceKind::Berry.into())
+    {
         sel.0 = slot.0;
     }
 }
@@ -659,6 +667,71 @@ pub(crate) fn update_stat_bars(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicking_a_berry_consumes_it_without_unequipping_the_pickaxe() {
+        use bevy::picking::{
+            backend::HitData,
+            events::Pointer,
+            pointer::{Location, PointerId},
+        };
+        use std::time::Duration;
+
+        let mut world = World::new();
+        let mut inventory = Inventory::default();
+        assert!(inventory.add(ItemKind::WoodenPickaxe, 1));
+        assert!(inventory.add(ResourceKind::Berry, 1));
+        world.insert_resource(inventory);
+        world.insert_resource(Stats {
+            hunger: 50.0,
+            ..default()
+        });
+        world.insert_resource(State::new(GameState::Playing));
+        world.init_resource::<SelectedSlot>();
+        world.init_resource::<DragState>();
+        let slot = world
+            .spawn(Slot(1))
+            .observe(on_slot_press)
+            .observe(on_slot_click)
+            .id();
+        let window = world.spawn_empty().id();
+        let pointer = Pointer::new(
+            PointerId::Mouse,
+            Location {
+                target: bevy::camera::RenderTarget::default()
+                    .normalize(Some(window))
+                    .unwrap(),
+                position: Vec2::ZERO,
+            },
+        );
+        let hit = HitData {
+            camera: window,
+            depth: 0.0,
+            position: None,
+            normal: None,
+            extra: None,
+        };
+        world.trigger(PointerPress {
+            entity: slot,
+            pointer: pointer.clone(),
+            button: PointerButton::Primary,
+            hit: hit.clone(),
+            count: 1,
+        });
+        world.trigger(PointerClick {
+            entity: slot,
+            pointer,
+            button: PointerButton::Primary,
+            hit,
+            duration: Duration::ZERO,
+            count: 1,
+        });
+
+        let inventory = world.resource::<Inventory>();
+        assert!(inventory.slots[1].is_none());
+        assert!(world.resource::<SelectedSlot>().holds_pickaxe(inventory));
+        assert!(world.resource::<Stats>().hunger > 50.0);
+    }
 
     #[test]
     fn bars_glide_to_a_visible_step_and_hold_between_steps() {

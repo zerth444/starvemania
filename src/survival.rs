@@ -6,7 +6,7 @@ use bevy::prelude::*;
 
 use crate::hud::Notice;
 use crate::lakes::Lakes;
-use crate::player::Player;
+use crate::player::{Player, PlayerTerrain};
 
 pub(crate) const MAX_STAT: f32 = 100.0;
 
@@ -133,6 +133,7 @@ pub(crate) fn update_survival(
     mut stats: ResMut<Stats>,
     mut notice: ResMut<Notice>,
     mut player: Single<&mut Transform, With<Player>>,
+    terrain: PlayerTerrain,
     mut clock: Local<SurvivalClock>,
 ) {
     let in_water = lakes.contains(player.translation.truncate());
@@ -149,8 +150,7 @@ pub(crate) fn update_survival(
             let died = stats.advance(NEEDS_INTERVAL, clock.water_time.min(NEEDS_INTERVAL));
             *clock = SurvivalClock::default();
             if died {
-                player.translation.x = 0.0;
-                player.translation.y = 0.0;
+                player.translation = terrain.spawn_point(&lakes).extend(player.translation.z);
                 notice.show("You died");
                 break;
             }

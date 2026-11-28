@@ -18,6 +18,8 @@ const BUSH_COUNT: usize = 12;
 const COL_GRASS: Color = Color::srgb(0.17, 0.32, 0.19);
 const FOREST_CHUNK: f32 = 640.0;
 const TREES_PER_ROW: i32 = 8;
+// Keep crowns above players while preserving depth order within the forest.
+const TREE_DRAW_OFFSET: f32 = 4.0;
 
 #[derive(Component)]
 pub(crate) struct Ground;
@@ -332,7 +334,7 @@ fn resource_placements(rng: &mut Rng, lakes: &[Lake]) -> Vec<(ResourceSpawn, Vec
 }
 
 fn spawn_resource(commands: &mut Commands, sh: &Shared, resource: ResourceSpawn, pos: Vec2) {
-    let root_z = 10.0 - pos.y * 0.001;
+    let root_z = world_depth(pos.y, Some(resource.kind));
     let mut root = commands.spawn((
         Resource {
             kind: resource.kind,
@@ -497,7 +499,9 @@ fn spawn_forest_chunk(commands: &mut Commands, sh: &Shared, chunk: IVec2, origin
                     };
                     let size = rng.range(112.0, 145.0);
                     let mut tree = trees.spawn((
-                        Transform::from_translation(pos.extend(10.0 - pos.y * 0.001)),
+                        Transform::from_translation(
+                            pos.extend(world_depth(pos.y, Some(ResourceKind::Tree))),
+                        ),
                         Visibility::Inherited,
                     ));
                     // The row bordering playable ground can be harvested with the usual swing.
@@ -681,15 +685,35 @@ pub(crate) fn resource_feedback(
     }
 }
 
-pub(crate) fn y_sort(mut q: Query<&mut Transform, Or<(With<Player>, With<Resource>)>>) {
-    for mut tf in &mut q {
-        tf.translation.z = 10.0 - tf.translation.y * 0.001;
+fn world_depth(y: f32, kind: Option<ResourceKind>) -> f32 {
+    let ground_depth = 10.0 - y * 0.001;
+    if kind == Some(ResourceKind::Tree) {
+        ground_depth + TREE_DRAW_OFFSET
+    } else {
+        ground_depth
+    }
+}
+
+pub(crate) fn y_sort(
+    mut q: Query<(&mut Transform, Option<&Resource>), Or<(With<Player>, With<Resource>)>>,
+) {
+    for (mut tf, resource) in &mut q {
+        tf.translation.z = world_depth(tf.translation.y, resource.map(|res| res.kind));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tree_crowns_draw_over_the_player_from_both_sides() {
+        for y in [-WORLD_HALF, WORLD_HALF] {
+            let tree = world_depth(y, Some(ResourceKind::Tree));
+            let player = world_depth(-y, None);
+            assert!(tree - 0.012 > player + 0.02);
+        }
+    }
 
     #[test]
     fn forest_extends_past_both_edges_at_a_corner_and_unloads_offscreen() {
@@ -861,9 +885,11 @@ mod tests {
                     .count();
                 assert_eq!(count, expected);
             }
-            assert!(placements
-                .iter()
-                .any(|(resource, _)| resource.branch_reach.is_some()));
+            assert!(
+                placements
+                    .iter()
+                    .any(|(resource, _)| resource.branch_reach.is_some())
+            );
             assert!(placements.iter().any(|(resource, _)| {
                 resource.kind == ResourceKind::Tree && resource.branch_reach.is_none()
             }));

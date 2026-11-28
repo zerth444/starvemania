@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use std::f32::consts::{PI, TAU};
 
 use crate::player::Player;
-use crate::visuals::{triangle_fan_mesh, Shared};
+use crate::visuals::{Shared, triangle_fan_mesh};
 use crate::world::{Rng, WORLD_HALF};
 
 const LAKE_COUNT: usize = 3;
@@ -156,6 +156,12 @@ pub(crate) struct Lakes(pub(crate) Vec<Lake>);
 impl Lakes {
     pub(crate) fn contains(&self, p: Vec2) -> bool {
         self.0.iter().any(|l| l.contains(p))
+    }
+
+    pub(crate) fn contains_with_margin(&self, p: Vec2, margin: f32) -> bool {
+        self.0
+            .iter()
+            .any(|lake| lake.ratio_for(p, lake.outer() + Vec2::splat(margin)) < 1.0)
     }
 }
 

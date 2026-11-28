@@ -1,28 +1,34 @@
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
+use bevy::sprite::Anchor;
 use std::f32::consts::PI;
+use std::hash::{BuildHasher, RandomState};
 
 use crate::berries::BerryBush;
 use crate::crafting::Crafting;
-use crate::hud::{cursor_over_hotbar, DragState, Notice, SelectedSlot};
+use crate::hud::{DragState, Notice, SelectedSlot, cursor_over_hotbar};
 use crate::inventory::Inventory;
 use crate::lakes::{Lakes, WATER_SPEED_MUL};
 use crate::settings::Settings;
 use crate::visuals::{Hud, Shared};
-use crate::world::{Collider, Feedback, Resource, ResourceKind, WORLD_HALF};
+use crate::world::{Collider, Feedback, Resource, ResourceKind, Rng, WORLD_HALF};
 
 pub(crate) const PLAYER_R: f32 = 26.0;
+const PLAYER_LIMIT: f32 = WORLD_HALF - PLAYER_R - 8.0;
 const PLAYER_SPEED: f32 = 230.0;
 
 const HAND_R: f32 = 6.5;
-const HAND_X: f32 = 4.0;
-const HAND_SIDE_DIST: f32 = 35.0;
+const HAND_READY: Vec2 = Vec2::new(4.0, 35.0);
+const HAND_SWING_ANGLE: f32 = 0.80;
 const SWING_TIME: f32 = 0.32; // удар медленнее
 const ATTACK_COOLDOWN: f32 = 0.55; // пауза между ударами больше
 const HIT_MOMENT: f32 = 0.5;
 const REACH: f32 = 14.0;
 
 const WOOD_PER_HIT: u32 = 1;
-const PICKAXE_HAND: f32 = 1.0;
+const PICKAXE_HAND: f32 = -1.0;
+const PICKAXE_GRIP_ANGLE: f32 = -0.05;
+const PICKAXE_GRIP_PIXEL: Vec2 = Vec2::new(27.0, 76.0);
 
 const AIM_CONE: f32 = 0.6; // полу-угол конуса удара (рад, ~34°)
 
@@ -54,7 +60,51 @@ pub(crate) struct Hand {
 #[derive(Component)]
 pub(crate) struct HeldPickaxe;
 
-pub(crate) fn setup_player(mut commands: Commands, sh: Res<Shared>, hud: Res<Hud>) {
+#[derive(SystemParam)]
+pub(crate) struct PlayerTerrain<'w, 's> {
+    colliders: Query<
+        'w,
+        's,
+        (
+            &'static Transform,
+            &'static Collider,
+            Option<&'static Resource>,
+        ),
+        Without<Player>,
+    >,
+}
+
+impl PlayerTerrain<'_, '_> {
+    pub(crate) fn spawn_point(&self, lakes: &Lakes) -> Vec2 {
+        // Use a separate seed so spawn positions vary on the fixed world map.
+        let mut rng = Rng(RandomState::new().hash_one(0_u8).max(1));
+        let limit = PLAYER_LIMIT - 80.0;
+        (0..256)
+            .map(|_| Vec2::new(rng.range(-limit, limit), rng.range(-limit, limit)))
+            .find(|&pos| {
+                !lakes.contains_with_margin(pos, PLAYER_R)
+                    && self.colliders.iter().all(|(tf, collider, resource)| {
+                        let radius = if resource.is_some_and(|res| res.kind == ResourceKind::Tree) {
+                            // Leave extra room for the visible branches at spawn.
+                            collider.radius * 2.5
+                        } else {
+                            collider.radius
+                        };
+                        pos.distance(tf.translation.truncate()) >= radius + PLAYER_R + 8.0
+                    })
+            })
+            .unwrap_or(Vec2::ZERO) // World generation reserves clear ground at the origin.
+    }
+}
+
+pub(crate) fn setup_player(
+    mut commands: Commands,
+    sh: Res<Shared>,
+    hud: Res<Hud>,
+    terrain: PlayerTerrain,
+    lakes: Res<Lakes>,
+) {
+    let pos = terrain.spawn_point(&lakes);
     commands
         .spawn((
             Player,
@@ -64,7 +114,7 @@ pub(crate) fn setup_player(mut commands: Commands, sh: Res<Shared>, hud: Res<Hud
                 swing: None,
                 next_hand: -1.0,
             },
-            Transform::from_xyz(0.0, 0.0, 10.0),
+            Transform::from_translation(pos.extend(10.0 - pos.y * 0.001)),
             Visibility::default(),
         ))
         .with_children(|p| {
@@ -102,7 +152,7 @@ pub(crate) fn setup_player(mut commands: Commands, sh: Res<Shared>, hud: Res<Hud
                 p.spawn((
                     Hand { side },
                     Transform {
-                        translation: Vec3::new(HAND_X, side * HAND_SIDE_DIST, 0.008),
+                        translation: Vec3::new(HAND_READY.x, side * HAND_READY.y, 0.008),
                         ..default()
                     },
                     Visibility::default(),
@@ -112,11 +162,15 @@ pub(crate) fn setup_player(mut commands: Commands, sh: Res<Shared>, hud: Res<Hud
                         h.spawn((
                             HeldPickaxe,
                             Sprite {
-                                image: hud.wooden_pickaxe.clone(),
+                                image: hud.held_wooden_pickaxe.clone(),
                                 custom_size: Some(Vec2::splat(58.0)),
+                                flip_y: true,
                                 ..default()
                             },
-                            Transform::from_xyz(12.7, 16.9, 0.003),
+                            // Place the grip at the hand's origin and draw the hand over it.
+                            Anchor(PICKAXE_GRIP_PIXEL / 96.0 - Vec2::splat(0.5)),
+                            Transform::from_xyz(0.0, 0.0, -0.001)
+                                .with_rotation(Quat::from_rotation_z(PICKAXE_GRIP_ANGLE)),
                             Visibility::Hidden,
                         ));
                     }
@@ -143,23 +197,11 @@ pub(crate) fn setup_player(mut commands: Commands, sh: Res<Shared>, hud: Res<Hud
         Mesh2d(sh.circle.clone()),
         MeshMaterial2d(sh.shadow.clone()),
         Transform {
-            translation: Vec3::new(0.0, -14.0, 0.5),
+            translation: (pos - Vec2::Y * 14.0).extend(0.5),
             scale: Vec3::new(28.0, 12.0, 1.0),
             ..default()
         },
     ));
-}
-
-pub(crate) fn update_held_pickaxe(
-    inv: Res<Inventory>,
-    selected: Res<SelectedSlot>,
-    mut pickaxe: Single<&mut Visibility, With<HeldPickaxe>>,
-) {
-    pickaxe.set_if_neq(if selected.holds_pickaxe(&inv) {
-        Visibility::Inherited
-    } else {
-        Visibility::Hidden
-    });
 }
 
 pub(crate) fn aim_player(
@@ -206,20 +248,24 @@ pub(crate) fn move_player(
         dir.x += 1.0;
     }
 
+    let limit = Vec2::splat(PLAYER_LIMIT);
     let mut pos =
         player.translation.truncate() + dir.normalize_or_zero() * speed * time.delta_secs();
-    let lim = WORLD_HALF - PLAYER_R - 8.0;
-    pos = pos.clamp(Vec2::splat(-lim), Vec2::splat(lim));
+    pos = pos.clamp(-limit, limit);
 
     for _ in 0..2 {
-        for (tf, col) in &colliders {
-            let c = tf.translation.truncate();
-            let delta = pos - c;
-            let d = delta.length();
-            let min_d = PLAYER_R + col.radius;
-            if d < min_d {
-                let n = if d > 0.0001 { delta / d } else { Vec2::X };
-                pos = c + n * min_d;
+        for (tf, collider) in &colliders {
+            let center = tf.translation.truncate();
+            let delta = pos - center;
+            let distance = delta.length();
+            let clearance = PLAYER_R + collider.radius;
+            if distance < clearance {
+                let normal = if distance > 0.0001 {
+                    delta / distance
+                } else {
+                    Vec2::X
+                };
+                pos = center + normal * clearance;
             }
         }
     }
@@ -312,7 +358,7 @@ pub(crate) fn advance_swing(
                     (0.8, 0.75)
                 }
                 ResourceKind::Rock | ResourceKind::Gold => {
-                    notice.show("You can’t mine this with your hands");
+                    notice.show("You need a suitable tool to mine this");
                     (0.5, 0.4)
                 }
                 ResourceKind::Berry => {
@@ -331,27 +377,34 @@ pub(crate) fn advance_swing(
 pub(crate) fn animate_hands(
     time: Res<Time>,
     atk: Single<&AttackState, With<Player>>,
+    inv: Res<Inventory>,
+    selected: Res<SelectedSlot>,
+    mut pickaxe_visibility: Single<&mut Visibility, With<HeldPickaxe>>,
     mut hands: Query<(&Hand, &mut Transform), Without<Player>>,
 ) {
+    let using_pickaxe = atk
+        .swing
+        .map_or_else(|| selected.holds_pickaxe(&inv), |swing| swing.pickaxe);
+    pickaxe_visibility.set_if_neq(if using_pickaxe {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+
     let bob = (time.elapsed_secs() * 3.0).sin() * 1.5;
     for (hand, mut tf) in &mut hands {
-        let idle = Vec2::new(HAND_X, hand.side * (HAND_SIDE_DIST + bob));
-        let (pos, scale) = if let Some(swing) = atk.swing {
-            if (hand.side - swing.hand).abs() < 0.1 {
-                let p = (PI * swing.t).sin();
-                let tip = Vec2::new(46.0, hand.side * 9.0);
-                (
-                    Vec2::new(HAND_X, hand.side * HAND_SIDE_DIST).lerp(tip, p),
-                    1.0 + 0.2 * p,
-                )
-            } else {
-                (idle, 1.0)
-            }
+        let ready = Vec2::new(HAND_READY.x, hand.side * HAND_READY.y);
+        let idle = ready + Vec2::new(0.0, hand.side * bob);
+        let swing = atk.swing.filter(|swing| swing.hand == hand.side);
+        let progress = swing.map_or(0.0, |swing| (PI * swing.t).sin());
+        let pos = if swing.is_some() {
+            let tip = Vec2::new(34.0, hand.side * 23.0);
+            ready.lerp(tip, progress)
         } else {
-            (idle, 1.0)
+            idle
         };
         tf.translation = pos.extend(0.008);
-        tf.scale = Vec3::splat(scale);
+        tf.rotation = Quat::from_rotation_z(-hand.side * HAND_SWING_ANGLE * progress);
     }
 }
 
@@ -409,7 +462,7 @@ mod tests {
         ] {
             let mut world = World::new();
             let mut time = Time::<()>::default();
-            time.advance_by(Duration::from_millis(170));
+            time.advance_by(Duration::from_millis(if pickaxe { 230 } else { 170 }));
             world.insert_resource(time);
             world.init_resource::<Inventory>();
             world.init_resource::<Notice>();

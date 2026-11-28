@@ -33,7 +33,7 @@ use menu::{spawn_main_menu, spawn_menu, toggle_menu};
 use minimap::{setup_minimap, update_minimap};
 use player::{
     advance_swing, aim_player, animate_hands, attack_input, move_player, player_shadow_follow,
-    setup_player, update_held_pickaxe,
+    setup_player,
 };
 use settings::{
     apply_window_settings, limit_frame_rate, refresh_setting_labels, refresh_sliders,
@@ -116,7 +116,6 @@ fn main() {
                 update_stat_bars,
                 select_slot,
                 update_slot_highlight,
-                update_held_pickaxe,
             )
                 .chain()
                 .run_if(in_state(GameState::Playing)),
