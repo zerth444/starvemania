@@ -5,11 +5,12 @@ use bevy::text::{Font, FontSize, FontSource};
 use bevy::ui_widgets::{Activate, Button as UiButton};
 
 use crate::campfire::Workbench;
+use crate::daylight::WorldClock;
 use crate::inventory::Inventory;
 use crate::player::{Player, PLAYER_R};
 use crate::save::RunSaves;
 use crate::settings::SettingsReturn;
-use crate::survival::{RunEnded, Stats};
+use crate::survival::{RunEnded, Stats, SurvivalClock};
 use crate::visuals::{Hud, HUD_FONT};
 use crate::world::WORLD_HALF;
 use crate::GameState;
@@ -226,6 +227,7 @@ fn on_main_load(
     mut inv: ResMut<Inventory>,
     mut crafting: ResMut<crate::crafting::Crafting>,
     mut stats: ResMut<Stats>,
+    clocks: (ResMut<WorldClock>, ResMut<SurvivalClock>),
     mut saves: ResMut<RunSaves>,
     mut player: Single<&mut Transform, With<Player>>,
     mut next: ResMut<NextState<GameState>>,
@@ -238,6 +240,9 @@ fn on_main_load(
             *inv = loaded.inventory;
             *crafting = Default::default();
             *stats = loaded.stats;
+            let (mut clock, mut survival_clock) = clocks;
+            *clock = loaded.clock;
+            *survival_clock = SurvivalClock::default();
             let lim = WORLD_HALF - PLAYER_R - 8.0;
             let p = loaded
                 .player_position
@@ -259,6 +264,7 @@ fn on_save(
     _: On<Activate>,
     inv: Res<Inventory>,
     stats: Res<Stats>,
+    clock: Res<WorldClock>,
     saves: Res<RunSaves>,
     player: Single<&Transform, With<Player>>,
     benches: Query<&Transform, With<Workbench>>,
@@ -268,6 +274,7 @@ fn on_save(
         &inv,
         player.translation.truncate(),
         &stats,
+        *clock,
         benches.iter().map(|bench| bench.translation.truncate()),
     ) {
         Ok(_) => "Saved!",
@@ -284,6 +291,7 @@ fn on_load(
     mut inv: ResMut<Inventory>,
     mut crafting: ResMut<crate::crafting::Crafting>,
     mut stats: ResMut<Stats>,
+    clocks: (ResMut<WorldClock>, ResMut<SurvivalClock>),
     mut saves: ResMut<RunSaves>,
     mut player: Single<&mut Transform, With<Player>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
@@ -295,6 +303,9 @@ fn on_load(
             *inv = loaded.inventory;
             *crafting = Default::default();
             *stats = loaded.stats;
+            let (mut clock, mut survival_clock) = clocks;
+            *clock = loaded.clock;
+            *survival_clock = SurvivalClock::default();
             let lim = WORLD_HALF - PLAYER_R - 8.0;
             let p = loaded
                 .player_position

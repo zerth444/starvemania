@@ -47,6 +47,10 @@ impl Workbench {
 }
 
 impl Campfire {
+    pub(crate) fn lit() -> Self {
+        Self(Timer::from_seconds(LIFETIME, TimerMode::Once))
+    }
+
     pub(crate) fn warms(&self, center: Vec2, point: Vec2) -> bool {
         !self.0.is_finished() && center.distance_squared(point) <= HEAT_RADIUS * HEAT_RADIUS
     }
@@ -194,7 +198,7 @@ pub(crate) fn place_structure(
     }
     commands
         .spawn((
-            Campfire(Timer::from_seconds(LIFETIME, TimerMode::Once)),
+            Campfire::lit(),
             Transform::from_translation(pos.extend(8.0)),
             Visibility::default(),
         ))
@@ -261,9 +265,7 @@ mod tests {
     fn fire_warms_inside_the_light_and_despawns_at_two_minutes() {
         let mut world = World::new();
         world.insert_resource(Time::<()>::default());
-        let entity = world
-            .spawn(Campfire(Timer::from_seconds(LIFETIME, TimerMode::Once)))
-            .id();
+        let entity = world.spawn(Campfire::lit()).id();
         let fire = world.get::<Campfire>(entity).unwrap();
         assert!(fire.burns(Vec2::ZERO, Vec2::ZERO));
         assert!(!fire.burns(Vec2::ZERO, Vec2::X * (FLAME_RADIUS + 1.0)));

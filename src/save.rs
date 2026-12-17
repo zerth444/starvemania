@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Write};
 
+use crate::daylight::WorldClock;
 use crate::inventory::{Inventory, ItemKind, Stack, HOTBAR_SLOTS};
 use crate::survival::{Stats, MAX_STAT};
 use crate::world::{ResourceKind, WORLD_HALF};
@@ -13,6 +14,7 @@ pub(crate) struct SavedGame {
     pub(crate) inventory: Inventory,
     pub(crate) player_position: Vec2,
     pub(crate) stats: Stats,
+    pub(crate) clock: WorldClock,
     pub(crate) workbenches: Vec<Vec2>,
 }
 
@@ -54,10 +56,11 @@ impl RunSaves {
         inv: &Inventory,
         pos: Vec2,
         stats: &Stats,
+        clock: WorldClock,
         workbenches: impl Iterator<Item = Vec2>,
     ) -> io::Result<()> {
         let mut text = format!("run={}\n", self.current);
-        text.push_str(&format_save(inv, pos, stats));
+        text.push_str(&format_save(inv, pos, stats, clock));
         for bench in workbenches {
             text.push_str(&format!("bench={},{}\n", bench.x, bench.y));
         }
@@ -70,7 +73,7 @@ impl RunSaves {
         if self.ended.contains(&id) {
             return None;
         }
-        let (inventory, player_position, stats) = parse_save(&text)?;
+        let (inventory, player_position, stats, clock) = parse_save(&text)?;
         self.current = id;
         let workbenches = text
             .lines()
@@ -84,6 +87,7 @@ impl RunSaves {
             inventory,
             player_position,
             stats,
+            clock,
             workbenches,
         })
     }
@@ -128,10 +132,11 @@ fn kind_from(name: &str) -> Option<ItemKind> {
     }
 }
 
-fn format_save(inv: &Inventory, pos: Vec2, stats: &Stats) -> String {
-    let mut out = format!(
-        "x={:.1}\ny={:.1}\nhealth={:.1}\nhunger={:.1}\ncold={:.1}\nthirst={:.1}\n",
-        pos.x, pos.y, stats.health, stats.hunger, stats.cold, stats.thirst
+fn format_save(inv: &Inventory, pos: Vec2, stats: &Stats, clock: WorldClock) -> String {
+    let mut out =
+        format!(
+        "x={:.1}\ny={:.1}\nhealth={:.1}\nhunger={:.1}\ncold={:.1}\nthirst={:.1}\nworld_time={}\n",
+        pos.x, pos.y, stats.health, stats.hunger, stats.cold, stats.thirst, clock.saved_time()
     );
     for (i, slot) in inv.slots.iter().enumerate() {
         if let Some(st) = slot {
@@ -141,9 +146,10 @@ fn format_save(inv: &Inventory, pos: Vec2, stats: &Stats) -> String {
     out
 }
 
-fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats)> {
+fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats, WorldClock)> {
     let mut inv = Inventory::default();
     let mut stats = Stats::default();
+    let mut clock = WorldClock::default();
     let (mut x, mut y) = (0.0f32, 0.0f32);
     for line in text.lines() {
         let Some((k, v)) = line.split_once('=') else {
@@ -158,6 +164,7 @@ fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats)> {
             "hunger" => stats.hunger = v.parse().ok()?,
             "cold" => stats.cold = v.parse().ok()?,
             "thirst" => stats.thirst = v.parse().ok()?,
+            "world_time" => clock = WorldClock::from_saved_time(v.parse().unwrap_or_default()),
             // старый формат сохранений
             "wood" => {
                 let n: u32 = v.parse().ok()?;
@@ -191,7 +198,7 @@ fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats)> {
     stats.hunger = stats.hunger.clamp(0.0, MAX_STAT);
     stats.cold = stats.cold.clamp(0.0, MAX_STAT);
     stats.thirst = stats.thirst.clamp(0.0, MAX_STAT);
-    Some((inv, Vec2::new(x, y), stats))
+    Some((inv, Vec2::new(x, y), stats, clock))
 }
 
 #[cfg(test)]
@@ -204,6 +211,14 @@ mod tests {
         assert_eq!(saved_run_id(data), 42);
         assert!(parse_save(data).is_some());
         assert!(parse_save(&format!("{data}ended=1\n")).is_none());
+    }
+
+    #[test]
+    fn an_existing_midnight_save_stays_at_midnight() {
+        let (inventory, position, stats, clock) =
+            parse_save("x=12\ny=15\nworld_time=192.5\n").unwrap();
+        assert_eq!(clock.minute_of_day(), 0);
+        assert!(format_save(&inventory, position, &stats, clock).contains("world_time=192.5"));
     }
 
     #[test]
@@ -220,15 +235,19 @@ mod tests {
             cold: 88.0,
             thirst: 61.0,
         };
-        let saved = format_save(&inventory, position, &stats);
+        let clock = WorldClock::preview_dusk();
+        let saved = format_save(&inventory, position, &stats, clock);
         assert!(saved.contains("slot3=berry:5"));
         assert!(saved.contains("slot0=gold:2"));
-        let (loaded, loaded_position, loaded_stats) = parse_save(&saved).unwrap();
+        let (loaded, loaded_position, loaded_stats, loaded_clock) = parse_save(&saved).unwrap();
+        assert!((loaded_clock.elapsed() - clock.elapsed()).abs() < 0.001);
         assert!(loaded.slots == inventory.slots);
         assert_eq!(loaded_position, position);
         assert_eq!(loaded_stats, stats);
 
-        let (legacy, _, legacy_stats) = parse_save("x=0\ny=0\nwood=2\nstone=1\n").unwrap();
+        let (legacy, _, legacy_stats, legacy_clock) =
+            parse_save("x=0\ny=0\nwood=2\nstone=1\n").unwrap();
+        assert_eq!(legacy_clock.elapsed(), 0.0);
         assert!(legacy.slots[0].unwrap().kind == ResourceKind::Tree.into());
         assert!(legacy.slots[1].unwrap().kind == ResourceKind::Rock.into());
         assert_eq!(legacy_stats, Stats::default());

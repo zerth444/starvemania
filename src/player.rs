@@ -85,7 +85,11 @@ pub(crate) struct PlayerTerrain<'w, 's> {
 impl PlayerTerrain<'_, '_> {
     pub(crate) fn spawn_point(&self, lakes: &Lakes) -> Vec2 {
         // Use a separate seed so spawn positions vary on the fixed world map.
-        let mut rng = Rng(RandomState::new().hash_one(0_u8).max(1));
+        self.spawn_point_with_seed(lakes, RandomState::new().hash_one(0_u8).max(1))
+    }
+
+    fn spawn_point_with_seed(&self, lakes: &Lakes, seed: u64) -> Vec2 {
+        let mut rng = Rng(seed);
         let limit = PLAYER_LIMIT - 80.0;
         (0..256)
             .map(|_| Vec2::new(rng.range(-limit, limit), rng.range(-limit, limit)))
@@ -111,8 +115,13 @@ pub(crate) fn setup_player(
     hud: Res<Hud>,
     terrain: PlayerTerrain,
     lakes: Res<Lakes>,
+    recording: Option<Res<crate::recording::DuskRecording>>,
 ) {
-    let pos = terrain.spawn_point(&lakes);
+    let pos = if recording.is_some() {
+        terrain.spawn_point_with_seed(&lakes, 0xD05C_2026)
+    } else {
+        terrain.spawn_point(&lakes)
+    };
     commands
         .spawn((
             Player,

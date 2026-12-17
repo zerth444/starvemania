@@ -1,5 +1,6 @@
 //! Выживание: здоровье, голод, холод и жажда.
-//! Голод и жажда постепенно убывают; в воде жажда восполняется, но холод уходит.
+//! Голод и жажда постепенно убывают; вода утоляет жажду, но охлаждает.
+//! Ночью холодно даже на суше, а у огня можно согреться.
 //! Когда любая из шкал опускается до нуля, здоровье начинает падать.
 
 use bevy::prelude::*;
@@ -7,6 +8,7 @@ use bevy::prelude::*;
 use crate::berries::BerryBush;
 use crate::campfire::{Campfire, Workbench};
 use crate::crafting::Crafting;
+use crate::daylight::WorldClock;
 use crate::hud::{Notice, SelectedSlot};
 use crate::inventory::Inventory;
 use crate::lakes::{Droplet, Lakes, Ripple};
@@ -22,6 +24,8 @@ const HUNGER_DRAIN: f32 = 0.15; // единиц в секунду
 const THIRST_DRAIN: f32 = 0.22;
 const COLD_DRAIN_WATER: f32 = 2.0;
 const COLD_RECOVER: f32 = 2.0;
+// On dry ground outside firelight, full night drains 5.6 points per second.
+const NIGHT_COOLING: f32 = 7.6;
 const CAMPFIRE_WARMTH: f32 = 3.0;
 const FIRE_DAMAGE_PER_SECOND: f32 = 10.0;
 const HP_DRAIN_PER_EMPTY: f32 = 2.5;
@@ -100,6 +104,7 @@ impl Stats {
         &mut self,
         dt: f32,
         water_time: f32,
+        exposed_night_time: f32,
         warm_time: f32,
         burn_time: f32,
     ) -> bool {
@@ -111,7 +116,9 @@ impl Stats {
         let land_time = dt - water_time;
         self.thirst =
             (self.thirst + DRINK_RATE * water_time - THIRST_DRAIN * land_time).clamp(0.0, MAX_STAT);
-        self.cold = (self.cold + COLD_RECOVER * land_time - COLD_DRAIN_WATER * water_time
+        self.cold = (self.cold + COLD_RECOVER * land_time
+            - COLD_DRAIN_WATER * water_time
+            - NIGHT_COOLING * exposed_night_time
             + CAMPFIRE_WARMTH * warm_time)
             .clamp(0.0, MAX_STAT);
 
@@ -137,10 +144,11 @@ impl Stats {
     }
 }
 
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub(crate) struct SurvivalClock {
     elapsed: f32,
     water_time: f32,
+    exposed_night_time: f32,
     warm_time: f32,
     burn_time: f32,
 }
@@ -158,7 +166,8 @@ pub(crate) fn update_survival(
     player: Single<&Transform, With<Player>>,
     mut next: ResMut<NextState<GameState>>,
     fires: Query<(&Transform, &Campfire), Without<Player>>,
-    mut clock: Local<SurvivalClock>,
+    mut clock: ResMut<SurvivalClock>,
+    mut daylight: ResMut<WorldClock>,
 ) {
     let position = player.translation.truncate();
     let in_water = lakes.contains(position);
@@ -174,6 +183,10 @@ pub(crate) fn update_survival(
         let until_tick = NEEDS_INTERVAL - clock.elapsed;
         let step = remaining.min(until_tick);
         clock.elapsed += step;
+        let night_exposure = daylight.advance(step);
+        if !near_fire {
+            clock.exposed_night_time += night_exposure;
+        }
         if in_water {
             clock.water_time += step;
         }
@@ -188,6 +201,7 @@ pub(crate) fn update_survival(
             let died = stats.advance(
                 NEEDS_INTERVAL,
                 clock.water_time.min(NEEDS_INTERVAL),
+                clock.exposed_night_time.min(NEEDS_INTERVAL),
                 clock.warm_time.min(NEEDS_INTERVAL),
                 clock.burn_time.min(NEEDS_INTERVAL),
             );
@@ -216,12 +230,16 @@ pub(crate) fn finish_dead_run(
     lakes: Res<Lakes>,
     transient: Query<Entity, Or<(With<Campfire>, With<Workbench>, With<Ripple>, With<Droplet>)>>,
     mut bushes: Query<&mut BerryBush>,
+    clocks: (ResMut<WorldClock>, ResMut<SurvivalClock>),
     mut feedback: Query<&mut Feedback>,
 ) {
     if let Err(error) = saves.end_run() {
         ended.save_error = true;
         error!("Could not mark the dead run's save as ended: {error}");
     }
+    let (mut daylight, mut survival_clock) = clocks;
+    *daylight = WorldClock::default();
+    *survival_clock = SurvivalClock::default();
     *inventory = Inventory::default();
     stats.reset();
     *crafting = Crafting::default();
@@ -253,6 +271,8 @@ mod tests {
     fn fatal_damage_returns_to_main_menu_without_respawning() {
         let mut world = World::new();
         world.init_resource::<Lakes>();
+        world.init_resource::<WorldClock>();
+        world.init_resource::<SurvivalClock>();
         world.init_resource::<NextState<GameState>>();
         world.insert_resource(Stats {
             health: 1.0,
@@ -282,6 +302,8 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<Stats>();
         world.init_resource::<Lakes>();
+        world.init_resource::<WorldClock>();
+        world.init_resource::<SurvivalClock>();
         world.init_resource::<Notice>();
         world.init_resource::<NextState<GameState>>();
         world.insert_resource(Time::<()>::default());
@@ -305,20 +327,20 @@ mod tests {
     #[test]
     fn needs_drain_and_water_restores_thirst_but_cools() {
         let mut stats = Stats::default();
-        stats.advance(10.0, 0.0, 0.0, 0.0);
+        stats.advance(10.0, 0.0, 0.0, 0.0, 0.0);
         assert!(stats.hunger < MAX_STAT);
         assert!(stats.thirst < MAX_STAT);
         assert_eq!(stats.cold, MAX_STAT);
 
         stats.thirst = 50.0;
         stats.cold = MAX_STAT;
-        stats.advance(2.0, 2.0, 0.0, 0.0);
+        stats.advance(2.0, 2.0, 0.0, 0.0, 0.0);
         assert!(stats.thirst > 50.0);
         assert_eq!(stats.cold, MAX_STAT - 4.0);
 
         // A brief dip must not count as three full seconds in water.
         stats.cold = MAX_STAT;
-        stats.advance(3.0, 0.25, 0.0, 0.0);
+        stats.advance(3.0, 0.25, 0.0, 0.0, 0.0);
         assert_eq!(stats.cold, MAX_STAT);
     }
 
@@ -330,7 +352,7 @@ mod tests {
             thirst: 50.0,
             cold: 50.0,
         };
-        assert!(!stats.advance(1.0, 0.0, 0.0, 0.0));
+        assert!(!stats.advance(1.0, 0.0, 0.0, 0.0, 0.0));
         assert!(stats.health < 10.0);
 
         let mut dying = Stats {
@@ -339,7 +361,7 @@ mod tests {
             thirst: 0.0,
             cold: 0.0,
         };
-        assert!(dying.advance(1.0, 0.0, 0.0, 0.0));
+        assert!(dying.advance(1.0, 0.0, 0.0, 0.0, 0.0));
         assert_eq!(dying.health, 0.0);
     }
 
@@ -352,17 +374,115 @@ mod tests {
                 thirst,
                 cold,
             };
-            assert!(!stats.advance(1.0, 0.0, 0.0, 0.0));
+            assert!(!stats.advance(1.0, 0.0, 0.0, 0.0, 0.0));
             assert!((stats.health - (50.0 + recovered)).abs() < 0.001);
         }
     }
 
     #[test]
+    fn night_cools_the_player_on_land_but_campfire_provides_warmth() {
+        let start = Stats {
+            cold: 75.0,
+            ..default()
+        };
+        let mut day = start;
+        let mut night = start;
+        let mut by_fire = start;
+        day.advance(5.0, 0.0, 0.0, 0.0, 0.0);
+        night.advance(5.0, 0.0, 5.0, 0.0, 0.0);
+        by_fire.advance(5.0, 0.0, 0.0, 5.0, 0.0);
+        assert!(day.cold > start.cold);
+        assert!(night.cold < start.cold);
+        assert!(by_fire.cold > start.cold);
+    }
+
+    #[test]
+    fn the_running_clock_passes_night_exposure_to_survival() {
+        let mut world = World::new();
+        world.init_resource::<Lakes>();
+        world.init_resource::<NextState<GameState>>();
+        world.init_resource::<SurvivalClock>();
+        world.init_resource::<Stats>();
+        // Reach complete night using the same clock that controls the visual tint.
+        let mut clock = WorldClock::preview_dusk();
+        clock.advance(17.0);
+        world.insert_resource(clock);
+        let mut time = Time::<()>::default();
+        time.advance_by(Duration::from_secs_f32(NEEDS_INTERVAL));
+        world.insert_resource(time);
+        world.spawn((Player, Transform::default()));
+
+        world.run_system_cached(update_survival).unwrap();
+        assert!(world.resource::<Stats>().cold < MAX_STAT);
+        assert_eq!(
+            world.resource::<WorldClock>().elapsed(),
+            clock.elapsed() + NEEDS_INTERVAL
+        );
+    }
+
+    #[test]
+    fn full_night_drains_in_eighteen_seconds_unless_the_player_finds_fire() {
+        fn night(cold: f32, fire_distance: Option<f32>) -> World {
+            let mut world = World::new();
+            world.init_resource::<Lakes>();
+            world.init_resource::<NextState<GameState>>();
+            world.init_resource::<SurvivalClock>();
+            world.insert_resource(Stats { cold, ..default() });
+            let mut daylight = WorldClock::preview_dusk();
+            daylight.advance(17.0);
+            world.insert_resource(daylight);
+            world.insert_resource(Time::<()>::default());
+            world.spawn((Player, Transform::default()));
+            if let Some(distance) = fire_distance {
+                world.spawn((Campfire::lit(), Transform::from_xyz(distance, 0.0, 0.0)));
+            }
+            world
+        }
+
+        // Exercise the real Bevy survival system on dry land: out of range vs. within
+        // the warming ring but safely outside the flame's damage radius.
+        let mut outside = night(MAX_STAT, Some(crate::campfire::HEAT_RADIUS + 1.0));
+        let mut on_firelight = night(MAX_STAT, Some(100.0));
+        let mut recovering = night(25.0, Some(100.0));
+        let mut unprotected = night(MAX_STAT, None);
+        let mut nearby_trace = Vec::new();
+        let mut exposed_trace = Vec::new();
+
+        for _ in 0..6 {
+            for world in [
+                &mut outside,
+                &mut on_firelight,
+                &mut recovering,
+                &mut unprotected,
+            ] {
+                world
+                    .resource_mut::<Time>()
+                    .advance_by(Duration::from_secs_f32(NEEDS_INTERVAL));
+                world.run_system_cached(update_survival).unwrap();
+            }
+            exposed_trace.push(unprotected.resource::<Stats>().cold);
+            nearby_trace.push(on_firelight.resource::<Stats>().cold);
+            assert_eq!(
+                unprotected.resource::<Stats>().cold,
+                outside.resource::<Stats>().cold
+            );
+        }
+
+        assert!(exposed_trace[4] > 15.0 && exposed_trace[4] < 17.0);
+        assert_eq!(exposed_trace[5], 0.0);
+        assert!(unprotected.resource::<Stats>().health < MAX_STAT);
+        assert_eq!(nearby_trace, vec![MAX_STAT; 6]);
+        assert_eq!(recovering.resource::<Stats>().cold, MAX_STAT);
+        assert_eq!(on_firelight.resource::<Stats>().health, MAX_STAT);
+        eprintln!("Night calibration at 3/6/9/12/15/18s: open ground {exposed_trace:?}; in campfire warmth {nearby_trace:?}. Already-cold player (25) reheated to 100.");
+    }
+
+    #[test]
     fn campfire_damage_only_counts_time_in_the_flames() {
         let mut stats = Stats::default();
-        assert!(!stats.advance(3.0, 0.0, 3.0, 0.0));
+        assert!(!stats.advance(3.0, 0.0, 0.0, 3.0, 0.0));
         assert_eq!(stats.health, MAX_STAT);
-        assert!(!stats.advance(3.0, 0.0, 3.0, 0.5));
+        assert!(!stats.advance(3.0, 0.0, 0.0, 3.0, 0.5));
         assert_eq!(stats.health, MAX_STAT - 5.0);
     }
 }
