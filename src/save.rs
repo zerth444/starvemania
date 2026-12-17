@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Write};
 
+use crate::bags::Bag;
 use crate::daylight::WorldClock;
 use crate::inventory::{Inventory, ItemKind, Stack, HOTBAR_SLOTS};
 use crate::survival::{Stats, MAX_STAT};
@@ -12,10 +13,12 @@ const SAVE_FILE: &str = "starvemania_save.txt";
 
 pub(crate) struct SavedGame {
     pub(crate) inventory: Inventory,
+    pub(crate) reserves: crate::reserves::Reserves,
     pub(crate) player_position: Vec2,
     pub(crate) stats: Stats,
     pub(crate) clock: WorldClock,
     pub(crate) workbenches: Vec<Vec2>,
+    pub(crate) bags: Vec<(Vec2, Bag)>,
 }
 
 #[derive(Resource)]
@@ -51,18 +54,24 @@ impl RunSaves {
         Ok(())
     }
 
-    pub(crate) fn save(
+    pub(crate) fn save<'a>(
         &self,
         inv: &Inventory,
+        reserves: &crate::reserves::Reserves,
         pos: Vec2,
         stats: &Stats,
         clock: WorldClock,
         workbenches: impl Iterator<Item = Vec2>,
+        bags: impl Iterator<Item = (Vec2, &'a Bag)>,
     ) -> io::Result<()> {
         let mut text = format!("run={}\n", self.current);
         text.push_str(&format_save(inv, pos, stats, clock));
+        reserves.write_save(&mut text);
         for bench in workbenches {
             text.push_str(&format!("bench={},{}\n", bench.x, bench.y));
+        }
+        for (pos, bag) in bags {
+            text.push_str(&format_bag(pos, bag));
         }
         std::fs::write(SAVE_FILE, text)
     }
@@ -85,12 +94,62 @@ impl RunSaves {
             .collect();
         Some(SavedGame {
             inventory,
+            reserves: crate::reserves::Reserves::load(&text),
             player_position,
             stats,
             clock,
             workbenches,
+            bags: text.lines().filter_map(parse_bag).collect(),
         })
     }
+}
+
+fn format_bag(pos: Vec2, bag: &Bag) -> String {
+    let mut line = format!(
+        "bag={},{},{},ms={}",
+        pos.x,
+        pos.y,
+        bag.hits,
+        bag.remaining.as_millis()
+    );
+    for stack in &bag.items {
+        line.push_str(&format!(",{}:{}", kind_name(stack.kind), stack.n));
+    }
+    line.push('\n');
+    line
+}
+
+fn parse_bag(line: &str) -> Option<(Vec2, Bag)> {
+    let mut fields = line.strip_prefix("bag=")?.split(',');
+    let pos = Vec2::new(fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
+    if !pos.is_finite() || pos.abs().max_element() > WORLD_HALF {
+        return None;
+    }
+    let hits = fields.next()?.parse::<u8>().ok()?.min(3);
+    let mut items = Vec::new();
+    let mut remaining = crate::bags::LIFETIME;
+    for field in fields {
+        if let Some(ms) = field.strip_prefix("ms=") {
+            remaining =
+                std::time::Duration::from_millis(ms.parse().ok()?).min(crate::bags::LIFETIME);
+            continue;
+        }
+        let (name, count) = field.split_once(':')?;
+        let kind = kind_from(name)?;
+        let n = count.parse().ok()?;
+        if n == 0 || (!kind.stackable() && n != 1) {
+            return None;
+        }
+        items.push(Stack { kind, n });
+    }
+    (!items.is_empty() && !remaining.is_zero()).then_some((
+        pos,
+        Bag {
+            items,
+            hits,
+            remaining,
+        },
+    ))
 }
 
 fn new_run_id() -> u64 {
@@ -117,6 +176,7 @@ fn kind_name(k: ItemKind) -> &'static str {
         ItemKind::GoldenSword => "golden_sword",
         ItemKind::RawMeat => "raw_meat",
         ItemKind::CookedMeat => "cooked_meat",
+        ItemKind::SpiderWeb => "spider_web",
         ItemKind::WolfFur => "wolf_fur",
         ItemKind::Campfire => "campfire",
         ItemKind::Workbench => "workbench",
@@ -137,6 +197,7 @@ fn kind_from(name: &str) -> Option<ItemKind> {
         "golden_sword" => Some(ItemKind::GoldenSword),
         "raw_meat" => Some(ItemKind::RawMeat),
         "cooked_meat" => Some(ItemKind::CookedMeat),
+        "spider_web" => Some(ItemKind::SpiderWeb),
         "wolf_fur" => Some(ItemKind::WolfFur),
         "campfire" => Some(ItemKind::Campfire),
         "workbench" => Some(ItemKind::Workbench),
@@ -147,10 +208,10 @@ fn kind_from(name: &str) -> Option<ItemKind> {
 fn format_save(inv: &Inventory, pos: Vec2, stats: &Stats, clock: WorldClock) -> String {
     let mut out =
         format!(
-        "x={:.1}\ny={:.1}\nhealth={:.1}\nhunger={:.1}\ncold={:.1}\nthirst={:.1}\nworld_time={}\n",
-        pos.x, pos.y, stats.health, stats.hunger, stats.cold, stats.thirst, clock.saved_time()
+        "x={:.1}\ny={:.1}\nhealth={:.1}\nhunger={:.1}\ncold={:.1}\nthirst={:.1}\nworld_time={}\nsince_damage={}\n",
+        pos.x, pos.y, stats.health, stats.hunger, stats.cold, stats.thirst, clock.saved_time(), stats.since_damage
     );
-    for (i, slot) in inv.slots.iter().enumerate() {
+    for (i, slot) in inv.slots.iter().chain(&inv.legacy).enumerate() {
         if let Some(st) = slot {
             out.push_str(&format!("slot{}={}:{}\n", i, kind_name(st.kind), st.n));
         }
@@ -172,6 +233,7 @@ fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats, WorldClock)> {
             "ended" if v == "1" => return None,
             "x" => x = v.parse().ok()?,
             "y" => y = v.parse().ok()?,
+            "since_damage" => stats.since_damage = v.parse::<f32>().ok()?.max(0.0),
             "health" => stats.health = v.parse().ok()?,
             "hunger" => stats.hunger = v.parse().ok()?,
             "cold" => stats.cold = v.parse().ok()?,
@@ -194,7 +256,14 @@ fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats, WorldClock)> {
                 let idx: usize = k[4..].parse().ok()?;
                 let (name, n) = v.split_once(':')?;
                 if let (Some(kind), Ok(n)) = (kind_from(name), n.parse::<u32>()) {
-                    if idx < HOTBAR_SLOTS && n > 0 {
+                    if idx >= HOTBAR_SLOTS && n > 0 {
+                        if let Some(slot) = inv.legacy.get_mut(idx - HOTBAR_SLOTS) {
+                            *slot = Some(Stack {
+                                kind,
+                                n: if kind.stackable() { n } else { 1 },
+                            });
+                        }
+                    } else if n > 0 {
                         if kind.stackable() {
                             inv.slots[idx] = Some(Stack { kind, n });
                         } else if !inv.slots.iter().flatten().any(|stack| stack.kind == kind) {
@@ -206,6 +275,7 @@ fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats, WorldClock)> {
             _ => {}
         }
     }
+    inv.restore_legacy();
     stats.health = stats.health.clamp(0.0, MAX_STAT);
     stats.hunger = stats.hunger.clamp(0.0, MAX_STAT);
     stats.cold = stats.cold.clamp(0.0, MAX_STAT);
@@ -216,6 +286,25 @@ fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats, WorldClock)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_inventory_recovers_items_as_space_opens() {
+        let data = "slot9=wood:3\nslot8=wolf_fur:2\nslot0=wood:4\nslot1=stone:1\nslot2=gold:1\nslot3=berry:1\nslot4=campfire:1\nslot5=workbench:1\nslot6=wooden_sword:1\nslot7=stone_pickaxe:1";
+        let (inv, pos, stats, clock) = parse_save(data).unwrap();
+        assert_eq!(inv.count(ResourceKind::Tree.into()), 7);
+        let (mut inv, _, _, _) = parse_save(&format_save(&inv, pos, &stats, clock)).unwrap();
+        inv.take_one(3);
+        inv.restore_legacy();
+        assert_eq!(inv.count(ItemKind::WolfFur), 2);
+        assert!(inv.legacy.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn bag_preserves_contents_position_and_strikes() {
+        let text = "bag=42,-11,2,ms=27123,raw_meat:2,wolf_fur:1";
+        let (pos, bag) = parse_bag(text).unwrap();
+        assert_eq!(format_bag(pos, &bag).trim(), text);
+    }
 
     #[test]
     fn ended_save_cannot_be_loaded() {
@@ -235,6 +324,7 @@ mod tests {
             (ItemKind::RawMeat, 2),
             (ItemKind::CookedMeat, 3),
             (ItemKind::WolfFur, 4),
+            (ItemKind::SpiderWeb, 7),
         ] {
             assert!(inventory.add(item, count));
         }
@@ -266,6 +356,7 @@ mod tests {
         let position = Vec2::new(12.0, -3.5);
         let stats = Stats {
             health: 73.0,
+            since_damage: 4.25,
             hunger: 42.0,
             cold: 88.0,
             thirst: 61.0,

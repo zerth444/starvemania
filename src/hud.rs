@@ -64,6 +64,7 @@ pub(crate) struct SlotCount(usize);
 #[derive(Component)]
 pub(crate) struct StatFill {
     kind: StatKind,
+    losing_health: bool,
     start: f32,
     target: f32,
     elapsed: f32,
@@ -73,6 +74,7 @@ impl StatFill {
     fn new(kind: StatKind) -> Self {
         Self {
             kind,
+            losing_health: false,
             start: 100.0,
             target: 100.0,
             elapsed: STAT_ANIMATION_SECS,
@@ -86,6 +88,7 @@ impl StatFill {
             stat_display_level(value)
         };
         if target != self.target {
+            self.losing_health = target < self.target;
             self.start = self.displayed();
             self.target = target;
             self.elapsed = 0.0;
@@ -104,7 +107,7 @@ impl StatFill {
         if self.elapsed >= STAT_ANIMATION_SECS || self.start == self.target {
             return COL_BODY;
         }
-        let color = if self.target < self.start {
+        let color = if self.losing_health {
             DAMAGE_FLASH_COLOR
         } else {
             Color::srgb(0.35, 0.94, 0.43)
@@ -131,6 +134,7 @@ pub(crate) struct NoticeText;
 #[derive(Resource, Default)]
 pub(crate) struct DragState {
     pub(crate) from: Option<usize>,
+    kind: Option<ItemKind>,
 }
 
 /// Уведомление над хотбаром (например, «нельзя добыть руками»).
@@ -238,6 +242,7 @@ pub(crate) fn icon_for(hud: &Hud, kind: ItemKind) -> Handle<Image> {
         ItemKind::GoldenSword => hud.sword_icons[2].clone(),
         ItemKind::RawMeat => hud.raw_meat.clone(),
         ItemKind::CookedMeat => hud.cooked_meat.clone(),
+        ItemKind::SpiderWeb => hud.web.clone(),
         ItemKind::WolfFur => hud.wolf_fur.clone(),
         ItemKind::Campfire => hud.campfire.clone(),
         ItemKind::Workbench => hud.workbench.clone(),
@@ -475,11 +480,7 @@ pub(crate) fn setup_ui(mut commands: Commands, hud: Res<Hud>) {
         ))
         .with_children(|row| {
             for i in 0..HOTBAR_SLOTS {
-                let key = if i == 9 {
-                    "0".to_string()
-                } else {
-                    (i + 1).to_string()
-                };
+                let key = (i + 1).to_string();
                 let selected = i == 0;
 
                 row.spawn((
@@ -589,23 +590,95 @@ fn on_slot_drag_start(
         return;
     }
     if let Ok(slot) = slots.get(ev.entity) {
-        if inv.slots[slot.0].is_some() {
+        if let Some(stack) = inv.slots[slot.0] {
             drag.from = Some(slot.0);
+            drag.kind = Some(stack.kind);
         }
     }
 }
 
-fn on_slot_drag_end(_: On<PointerDragEnd>, mut drag: ResMut<DragState>) {
-    drag.from = None;
+fn on_slot_drag_end(
+    ev: On<PointerDragEnd>,
+    mut drag: ResMut<DragState>,
+    mut commands: Commands,
+    state: Res<State<GameState>>,
+    window: Single<&Window>,
+    player: Single<&Transform, With<crate::player::Player>>,
+    mut inv: ResMut<Inventory>,
+    mut selected: ResMut<SelectedSlot>,
+    hud: Res<Hud>,
+    crafting: Res<crate::crafting::Crafting>,
+    settings: Res<crate::settings::Settings>,
+    obstacles: Query<(&Transform, &crate::world::Collider), Without<crate::player::Player>>,
+    bags: Query<&Transform, With<crate::bags::Bag>>,
+) {
+    if ev.button != PointerButton::Primary {
+        return;
+    }
+    let Some(index) = drag.from.take() else {
+        return;
+    };
+    let kind = drag.kind.take();
+    let Some(cursor) = window.cursor_position() else {
+        return;
+    };
+    if *state.get() != GameState::Playing
+        || cursor_over_hotbar(&window)
+        || crafting.blocks_attack(&window, &inv, &settings)
+    {
+        return;
+    }
+    let Some(stack) = inv.slots[index].filter(|s| Some(s.kind) == kind) else {
+        return;
+    };
+    let origin = player.translation.truncate();
+    let dir = ((cursor - window.size() * 0.5) * Vec2::new(1., -1.))
+        .try_normalize()
+        .unwrap_or((player.rotation * Vec3::X).truncate());
+    // Drop within punching distance. Search both sides of the cursor near obstacles.
+    let pos = [0., 1., -1., 2., -2., 3., -3., 4.]
+        .into_iter()
+        .map(|turn| origin + Vec2::from_angle(turn * std::f32::consts::FRAC_PI_4).rotate(dir) * 48.)
+        .find(|&p| {
+            p.abs().max_element() < crate::world::WORLD_HALF - crate::bags::RADIUS
+                && obstacles.iter().all(|(tf, col)| {
+                    tf.translation.truncate().distance(p) > col.radius + crate::bags::RADIUS
+                })
+                && bags
+                    .iter()
+                    .all(|tf| tf.translation.truncate().distance(p) > 32.)
+        })
+        .unwrap_or(origin);
+    inv.slots[index] = None;
+    if selected.active == Some(index) {
+        if stack.kind.is_placeable() {
+            selected.finish_placement(&inv);
+        } else {
+            selected.active = None;
+        }
+    }
+    if selected.before_placement == Some(index) {
+        selected.before_placement = None;
+    }
+    crate::bags::Bag::new(vec![stack]).spawn(&mut commands, &hud, pos);
 }
 
 fn on_slot_drop(
     ev: On<PointerDragDrop>,
+    mut drag: ResMut<DragState>,
     slots: Query<&Slot>,
     mut inv: ResMut<Inventory>,
     mut selected: ResMut<SelectedSlot>,
 ) {
+    if ev.button != PointerButton::Primary {
+        return;
+    }
     if let (Ok(to), Ok(from)) = (slots.get(ev.entity), slots.get(ev.dropped)) {
+        // Bevy sends DragDrop before DragEnd. A slot drop consumes the drag.
+        if drag.from != Some(from.0) {
+            return;
+        }
+        *drag = DragState::default();
         let merges = match (inv.slots[from.0], inv.slots[to.0]) {
             (Some(source), Some(target)) => source.kind == target.kind && source.kind.stackable(),
             _ => false,
@@ -645,7 +718,7 @@ pub(crate) fn drag_ghost(
     }
 }
 
-/// Выбор слота клавишами 1..0 и колесом мыши.
+/// Выбор слота клавишами 1..8 и колесом мыши.
 pub(crate) fn select_slot(
     keys: Res<ButtonInput<KeyCode>>,
     mut wheel: MessageReader<MouseWheel>,
@@ -681,8 +754,6 @@ pub(crate) fn select_slot(
         KeyCode::Digit6,
         KeyCode::Digit7,
         KeyCode::Digit8,
-        KeyCode::Digit9,
-        KeyCode::Digit0,
     ];
     for (i, k) in SLOT_KEYS.iter().enumerate() {
         if keys.just_pressed(*k) {
@@ -717,7 +788,7 @@ pub(crate) fn reset_drag(
     mut selected: ResMut<SelectedSlot>,
     inventory: Res<Inventory>,
 ) {
-    d.from = None;
+    *d = DragState::default();
     if selected
         .item(&inventory)
         .is_some_and(ItemKind::is_placeable)
@@ -731,7 +802,12 @@ pub(crate) fn cursor_over_hotbar(window: &Window) -> bool {
     let Some(c) = window.cursor_position() else {
         return false;
     };
-    let half = HOTBAR_WIDTH.max(STATS_TOTAL_WIDTH) * 0.5 + 6.0;
+    let width = if c.y >= window.height() - HOTBAR_TOP {
+        HOTBAR_WIDTH
+    } else {
+        STATS_TOTAL_WIDTH
+    };
+    let half = width * 0.5 + 6.0;
     let mid = window.width() * 0.5;
     let height = 8.0 + SLOT_SIZE + 6.0 + STATS_BAR_HEIGHT + 6.0;
     c.y > window.height() - height && c.x > mid - half && c.x < mid + half
@@ -828,6 +904,18 @@ pub(crate) fn sync_health_bar(stats: Res<Stats>, mut fills: Query<&mut StatFill>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hit_during_recovery_uses_damage_color_even_when_bar_is_behind() {
+        let mut fill = StatFill::new(StatKind::Health);
+        fill.advance(60., STAT_ANIMATION_SECS);
+        fill.advance(64., 0.01);
+        fill.advance(63., HEALTH_FLASH_SECS * 0.5);
+        assert_eq!(
+            fill.health_tint(),
+            COL_BODY.mix(&DAMAGE_FLASH_COLOR, HEALTH_FLASH_PEAK)
+        );
+    }
 
     #[test]
     fn hotbar_keeps_pickaxe_on_resource_click_and_restores_it_after_placement() {
@@ -939,6 +1027,127 @@ mod tests {
         let inventory = world.resource::<Inventory>();
         assert_eq!(inventory.slots[2].unwrap().n, 1);
         assert!(world.resource::<SelectedSlot>().item(inventory) == Some(ItemKind::WoodenPickaxe));
+    }
+
+    #[test]
+    fn dragging_a_stack_out_and_punching_three_times_returns_the_stack() {
+        use crate::bags::Bag;
+        use crate::player::{advance_swing, attack_input, AttackState, Player};
+        use bevy::picking::{
+            backend::HitData,
+            events::Pointer,
+            pointer::{Location, PointerId},
+        };
+        let mut world = World::new();
+        world.init_resource::<Assets<Image>>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<ColorMaterial>>();
+        world.init_resource::<Assets<Font>>();
+        world
+            .run_system_cached(crate::visuals::setup_shared)
+            .unwrap();
+        world.init_resource::<Inventory>();
+        world.init_resource::<SelectedSlot>();
+        world.init_resource::<DragState>();
+        world.init_resource::<crate::reserves::Reserves>();
+        world.init_resource::<Notice>();
+        world.init_resource::<crate::crafting::Crafting>();
+        world.init_resource::<crate::settings::Settings>();
+        world.insert_resource(State::new(GameState::Playing));
+        world
+            .resource_mut::<Inventory>()
+            .add(ResourceKind::Tree, 37);
+        world.spawn((Player, Transform::default(), AttackState::default()));
+        let mut window = Window::default();
+        let cursor = window.size() * 0.5 + Vec2::X * 140.;
+        window.set_cursor_position(Some(cursor));
+        let win = world.spawn(window).id();
+        let pointer = Pointer::new(
+            PointerId::Mouse,
+            Location {
+                target: bevy::camera::RenderTarget::default()
+                    .normalize(Some(win))
+                    .unwrap(),
+                position: cursor,
+            },
+        );
+        let entity = world
+            .spawn(Slot(0))
+            .observe(on_slot_drag_start)
+            .observe(on_slot_drag_end)
+            .id();
+        let button = PointerButton::Primary;
+        world.trigger(PointerDragStart {
+            entity,
+            button,
+            pointer: pointer.clone(),
+            hit: HitData {
+                camera: win,
+                depth: 0.,
+                position: None,
+                normal: None,
+                extra: None,
+            },
+        });
+        world.trigger(PointerDragEnd {
+            entity,
+            button,
+            pointer,
+            distance: Vec2::Y * 300.,
+        });
+        world.flush();
+        assert!(world.resource::<Inventory>().slots[0].is_none());
+        let mut mouse = ButtonInput::<MouseButton>::default();
+        mouse.press(MouseButton::Left);
+        world.insert_resource(mouse);
+        world.init_resource::<Time>();
+        for hits in 1..=3 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(650));
+            world.run_system_cached(attack_input).unwrap();
+            world.run_system_cached(advance_swing).unwrap();
+            if hits < 3 {
+                assert_eq!(world.query::<&Bag>().single(&world).unwrap().hits, hits);
+                assert!(world.resource::<Inventory>().slots[0].is_none());
+            }
+        }
+        assert_eq!(
+            world
+                .resource::<Inventory>()
+                .count(ResourceKind::Tree.into()),
+            37
+        );
+        assert_eq!(world.query::<&Bag>().iter(&world).count(), 0);
+
+        // A full hotbar must neither consume a berry nor silently lose wood.
+        world
+            .resource_mut::<Inventory>()
+            .slots
+            .fill(Some(crate::inventory::Stack {
+                kind: ItemKind::WolfFur,
+                n: 1,
+            }));
+        for kind in [ResourceKind::Tree, ResourceKind::Berry] {
+            *world.resource_mut::<Notice>() = Notice::default();
+            let id = world
+                .spawn((
+                    crate::world::Resource { kind },
+                    crate::world::Collider { radius: 20. },
+                    crate::world::Feedback {
+                        shake: 0.,
+                        pulse: 0.,
+                    },
+                    Transform::from_xyz(52., 0., 0.),
+                    crate::berries::BerryBush::default(),
+                ))
+                .id();
+            world.run_system_cached(attack_input).unwrap();
+            world.run_system_cached(advance_swing).unwrap();
+            assert_eq!(world.resource::<Notice>().text, crate::bags::FULL);
+            assert_eq!(world.query::<&Bag>().iter(&world).count(), 0);
+            world.despawn(id);
+        }
     }
 
     #[test]

@@ -40,6 +40,8 @@ pub(crate) struct Hud {
     pub(crate) held_swords: [Handle<Image>; 3],
     pub(crate) raw_meat: Handle<Image>,
     pub(crate) cooked_meat: Handle<Image>,
+    pub(crate) bag: Handle<Image>,
+    pub(crate) web: Handle<Image>,
     pub(crate) wolf_fur: Handle<Image>,
     pub(crate) workbench: Handle<Image>,
     pub(crate) berry: Handle<Image>,
@@ -466,6 +468,15 @@ fn make_workbench_image() -> Image {
     cv.into_image()
 }
 
+// Outline, base and highlight shared by held tools and inventory icons.
+const TOOL_PALETTES: [(u32, u32, u32); 3] = [
+    (0x53483D, 0xA29480, 0xC1B39D),
+    (0x414C54, 0x879CA8, 0xBDCED6),
+    (0x64461E, 0xD9A83C, 0xFFDC75),
+];
+const HANDLE_EDGE: u32 = 0x533D2F;
+const HANDLE_FACE: u32 = 0xA37951;
+
 fn make_pickaxe_image(inventory_icon: bool, kind: ItemKind) -> Image {
     let mut cv = Canvas::new(ICON_PX);
     let (grip, head_offset, outline) = if inventory_icon {
@@ -498,7 +509,7 @@ fn make_pickaxe_image(inventory_icon: bool, kind: ItemKind) -> Image {
         )
     };
     let socket = Vec2::new(43.0, 51.0) + head_offset;
-    for (radius, color) in [(5.5, 0x533D2F), (3.5, 0xA37951)] {
+    for (radius, color) in [(5.5, HANDLE_EDGE), (3.5, HANDLE_FACE)] {
         cv.paint(rgb(color, 1.0), |p| sd_capsule(p, grip, socket, radius));
     }
     let head = |p: Vec2| {
@@ -518,11 +529,11 @@ fn make_pickaxe_image(inventory_icon: bool, kind: ItemKind) -> Image {
             distance
         }
     };
-    let (edge, face, highlight) = match kind {
-        ItemKind::StonePickaxe => (0x414C54, 0x879CA8, 0xBDCED6),
-        ItemKind::GoldenPickaxe => (0x64461E, 0xD9A83C, 0xFFDC75),
-        _ => (0x53483D, 0xA29480, 0xC1B39D),
-    };
+    let (edge, face, highlight) = TOOL_PALETTES[match kind {
+        ItemKind::StonePickaxe => 1,
+        ItemKind::GoldenPickaxe => 2,
+        _ => 0,
+    }];
     cv.paint(rgb(edge, 1.0), |p| head(p) - 1.5);
     cv.paint(rgb(face, 1.0), head);
     cv.paint(rgb(highlight, 1.0), |p| {
@@ -748,14 +759,10 @@ fn make_sword_image(tier: usize, icon: bool) -> Image {
             Vec2::new(tip - 15.0, width),
         ))
     };
-    let (main, accent, edge) = [
-        (0xAC7442, 0xD6A265, 0x52341E),
-        (0x93ADB9, 0xD6E4E9, 0x415766),
-        (0xE2B344, 0xFFDE80, 0x735628),
-    ][tier];
+    let (edge, main, accent) = TOOL_PALETTES[tier];
     art.paint(rgb(edge, 1.0), |p| blade(p, 8.0, 19.0, 75.0) - 2.3);
     art.paint(rgb(main, 1.0), |p| blade(p, 8.0, 19.0, 75.0));
-    art.paint(rgb(accent, 0.85), |p| {
+    art.paint(rgb(accent, 1.0), |p| {
         let offset = p - across * 2.0;
         blade(p, 7.3, 21.0, 71.0).max(sd_capsule(
             offset,
@@ -765,8 +772,8 @@ fn make_sword_image(tier: usize, icon: bool) -> Image {
         ))
     });
     let grip = |p| sd_capsule(p, pivot - axis * 6.0, pivot + axis * 19.0, 4.5);
-    art.paint(rgb(0x39251D, 1.0), |p| grip(p) - 2.0);
-    art.paint(rgb(0x7A4F32, 1.0), grip);
+    art.paint(rgb(HANDLE_EDGE, 1.0), |p| grip(p) - 2.0);
+    art.paint(rgb(HANDLE_FACE, 1.0), grip);
     let guard = |p| {
         sd_capsule(
             p,
@@ -956,6 +963,8 @@ pub(crate) fn setup_shared(
         held_swords: std::array::from_fn(|tier| images.add(make_sword_image(tier, false))),
         raw_meat: images.add(make_meat_icon(false)),
         cooked_meat: images.add(make_meat_icon(true)),
+        bag: images.add(crate::bags::image()),
+        web: images.add(crate::spiders::web_image()),
         wolf_fur: images.add(make_fur_icon()),
         workbench: images.add(make_workbench_image()),
         berry: images.add(make_berry_icon()),

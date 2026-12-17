@@ -23,6 +23,10 @@ impl Default for BerryBush {
 }
 
 impl BerryBush {
+    pub(crate) fn has_berries(&self) -> bool {
+        self.ripe > 0
+    }
+
     pub(crate) fn harvest(&mut self, inventory: &mut Inventory) -> bool {
         if self.ripe == 0 || !inventory.add(ResourceKind::Berry, 1) {
             return false;
@@ -96,6 +100,7 @@ mod tests {
                 kind: ResourceKind::Tree.into(),
                 n: 1,
             }); HOTBAR_SLOTS],
+            ..default()
         };
         assert!(!world
             .get_mut::<BerryBush>(bush)

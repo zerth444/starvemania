@@ -2,6 +2,7 @@
 //! Главное меню -> игра. WASD — движение, мышь — поворот, ЛКМ — удар (зажать = серия), Esc — пауза.
 //! Древесину и ягоды можно собирать руками.
 
+mod bags;
 mod berries;
 mod camera;
 mod campfire;
@@ -15,11 +16,13 @@ mod menu;
 mod minimap;
 mod player;
 mod recording;
+mod reserves;
 mod save;
 mod settings;
 mod survival;
 mod visuals;
-mod wolves;
+mod creatures;
+mod spiders;
 mod world;
 
 use bevy::prelude::*;
@@ -52,9 +55,10 @@ use settings::{
 };
 use survival::{finish_dead_run, update_survival, RunEnded, Stats, SurvivalClock};
 use visuals::setup_shared;
-use wolves::{collect_wolf_loot, populate_wolves, setup_wolf_art, update_wolves, WolfPopulation};
+use creatures::{populate_creatures, setup_creature_art, update_creatures, Population};
 use world::{extend_forest, resource_feedback, setup_world, y_sort, Rng};
 
+const MOVEMENT_SCALE: f32 = 0.8;
 const WORLD_SEED: u64 = 0x5A9E_7C31_0B26_2026;
 
 #[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -128,10 +132,11 @@ fn main() {
     app.insert_resource(ClearColor(Color::srgb(0.08, 0.14, 0.09)))
         .insert_resource(Rng(WORLD_SEED))
         .init_resource::<Inventory>()
+        .init_resource::<reserves::Reserves>()
         .init_resource::<Crafting>()
         .init_resource::<Stats>()
         .init_resource::<SurvivalClock>()
-        .init_resource::<WolfPopulation>()
+        .init_resource::<Population>()
         .insert_resource(clock)
         .init_resource::<RunSaves>()
         .init_resource::<SelectedSlot>()
@@ -147,7 +152,7 @@ fn main() {
             Startup,
             (
                 setup_shared,
-                setup_wolf_art,
+                setup_creature_art,
                 setup_campfire,
                 setup_lakes,
                 setup_world,
@@ -166,26 +171,30 @@ fn main() {
             Update,
             (
                 aim_player,
-                move_player,
                 (
-                    update_survival,
-                    update_campfires,
+                    survival::advance_damage_timer,
+                    spiders::update_webs,
+                    bags::expire,
+                    reserves::replenish,
                     advance_crafting,
                     attack_input,
+                    move_player,
                     advance_swing,
-                    populate_wolves,
-                    update_wolves,
-                    collect_wolf_loot,
+                    populate_creatures,
+                    update_creatures,
+                    update_survival,
+                    update_campfires,
                 )
                     .chain(),
                 place_structure,
                 update_berry_bushes,
                 animate_hands,
-                resource_feedback,
+                (resource_feedback, bags::feedback).chain(),
                 y_sort,
                 camera_follow,
                 camera_zoom,
                 update_notice,
+                inventory::restore_old_slots,
                 update_ui,
                 update_stat_bars,
                 select_slot,
@@ -212,7 +221,7 @@ fn main() {
         .add_systems(
             Update,
             (
-                toggle_menu.before(update_survival),
+                toggle_menu.before(survival::advance_damage_timer),
                 drag_ghost,
                 update_overlay.after(camera_zoom),
                 apply_window_settings,
@@ -228,6 +237,7 @@ fn main() {
             Update,
             (water_trail, update_splashes)
                 .chain()
+                .after(update_creatures)
                 .run_if(in_state(GameState::Playing)),
         )
         .add_systems(Last, limit_frame_rate)

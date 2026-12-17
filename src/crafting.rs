@@ -1,6 +1,5 @@
 use bevy::picking::{events::PointerClick, pointer::PointerButton, Pickable};
 use bevy::prelude::*;
-use bevy::text::{FontSize, FontSource};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use crate::campfire::{Campfire, Workbench, WORKBENCH_REACH};
@@ -160,12 +159,12 @@ impl Recipe {
             }
         }
         if let Some(previous) = self.upgrade_from {
-            let pickaxe = updated
+            let tool = updated
                 .slots
                 .iter_mut()
                 .flatten()
                 .find(|stack| stack.kind == previous)?;
-            pickaxe.kind = self.result;
+            tool.kind = self.result;
             return Some(updated);
         }
         updated.add(self.result, 1).then_some(updated)
@@ -318,24 +317,6 @@ pub(crate) fn setup_crafting(
                     ImageNode::new(icon),
                     Pickable::IGNORE,
                 ));
-                if index == 0 {
-                    slot.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            bottom: px(4),
-                            right: px(5),
-                            ..default()
-                        },
-                        Text::new("20"),
-                        TextFont {
-                            font: FontSource::Handle(hud.font.clone()),
-                            font_size: FontSize::Px(12.0),
-                            ..default()
-                        },
-                        TextColor(Color::srgb(0.96, 0.86, 0.67)),
-                        Pickable::IGNORE,
-                    ));
-                }
             });
     }
     let ring = Annulus::new(PROGRESS_INNER_RADIUS, PROGRESS_RADIUS)
@@ -496,6 +477,7 @@ mod tests {
             assert!(inventory.add(kind, amount));
         }
         let mut craft = Crafting::default();
+        assert!(craft.slot_visible(5, &inventory));
         craft.start(5, &inventory);
         craft.tick(Duration::from_secs(3), &mut inventory);
         let sword_slot = inventory
@@ -504,14 +486,23 @@ mod tests {
             .position(|s| s.is_some_and(|s| s.kind == ItemKind::WoodenSword))
             .unwrap();
         assert_eq!(inventory.count(ResourceKind::Tree.into()), 100);
+        assert!(!craft.slot_visible(6, &inventory));
         craft.start(6, &inventory);
         assert!(!craft.is_active());
         craft.near_workbench = true;
+        assert!(craft.slot_visible(6, &inventory));
+        assert!(GOLDEN_SWORD.output(&inventory).is_none());
+        assert!(WOODEN_SWORD.output(&inventory).is_none());
         craft.start(6, &inventory);
+        craft.near_workbench = false;
         craft.tick(Duration::from_secs(8), &mut inventory);
         assert!(inventory.slots[sword_slot].is_some_and(|s| s.kind == ItemKind::StoneSword));
         assert_eq!(inventory.count(ResourceKind::Rock.into()), 45);
+        assert!(!craft.slot_visible(7, &inventory));
+        craft.near_workbench = true;
+        assert!(craft.slot_visible(7, &inventory));
         craft.start(7, &inventory);
+        craft.near_workbench = false;
         craft.tick(Duration::from_secs(11), &mut inventory);
         assert!(inventory.slots[sword_slot].is_some_and(|s| s.kind == ItemKind::GoldenSword));
         for kind in [ResourceKind::Tree, ResourceKind::Rock, ResourceKind::Gold] {
@@ -610,7 +601,7 @@ mod tests {
         assert!(inventory.add(ResourceKind::Tree, 60));
         assert!(inventory.add(ResourceKind::Rock, 40));
         assert!(inventory.add(ResourceKind::Gold, 19));
-        inventory.slots[8] = Some(Stack {
+        inventory.slots[7] = Some(Stack {
             kind: ItemKind::StonePickaxe,
             n: 1,
         });
@@ -620,7 +611,7 @@ mod tests {
         let stacks: Vec<_> = crafted.slots.iter().flatten().collect();
         assert_eq!(stacks.len(), 1);
         assert!(stacks[0].kind == ItemKind::GoldenPickaxe && stacks[0].n == 1);
-        assert!(crafted.slots[8].is_some_and(|stack| stack.kind == ItemKind::GoldenPickaxe));
+        assert!(crafted.slots[7].is_some_and(|stack| stack.kind == ItemKind::GoldenPickaxe));
     }
 
     #[test]

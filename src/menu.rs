@@ -4,6 +4,7 @@ use bevy::prelude::*;
 use bevy::text::{Font, FontSize, FontSource};
 use bevy::ui_widgets::{Activate, Button as UiButton};
 
+use crate::bags::Bag;
 use crate::campfire::Workbench;
 use crate::daylight::WorldClock;
 use crate::inventory::Inventory;
@@ -228,16 +229,19 @@ fn on_main_load(
     mut crafting: ResMut<crate::crafting::Crafting>,
     mut stats: ResMut<Stats>,
     clocks: (ResMut<WorldClock>, ResMut<SurvivalClock>),
+    mut reserves: ResMut<crate::reserves::Reserves>,
     mut saves: ResMut<RunSaves>,
     mut player: Single<&mut Transform, With<Player>>,
     mut next: ResMut<NextState<GameState>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
     benches: Query<Entity, With<Workbench>>,
+    bags: Query<Entity, With<Bag>>,
     hud: Res<Hud>,
 ) {
     match saves.load() {
         Some(loaded) => {
             *inv = loaded.inventory;
+            *reserves = loaded.reserves;
             *crafting = Default::default();
             *stats = loaded.stats;
             let (mut clock, mut survival_clock) = clocks;
@@ -250,6 +254,7 @@ fn on_main_load(
             player.translation.x = p.x;
             player.translation.y = p.y;
             restore_workbenches(&mut commands, &benches, &hud, loaded.workbenches);
+            restore_bags(&mut commands, &bags, &hud, loaded.bags);
             next.set(GameState::Playing);
         }
         None => {
@@ -266,16 +271,21 @@ fn on_save(
     stats: Res<Stats>,
     clock: Res<WorldClock>,
     saves: Res<RunSaves>,
+    reserves: Res<crate::reserves::Reserves>,
     player: Single<&Transform, With<Player>>,
     benches: Query<&Transform, With<Workbench>>,
+    bags: Query<(&Transform, &Bag)>,
     mut status: Query<&mut Text, With<MenuStatus>>,
 ) {
     let msg = match saves.save(
         &inv,
+        &reserves,
         player.translation.truncate(),
         &stats,
         *clock,
         benches.iter().map(|bench| bench.translation.truncate()),
+        bags.iter()
+            .map(|(tf, bag)| (tf.translation.truncate(), bag)),
     ) {
         Ok(_) => "Saved!",
         Err(_) => "Save failed (IO error)",
@@ -292,15 +302,18 @@ fn on_load(
     mut crafting: ResMut<crate::crafting::Crafting>,
     mut stats: ResMut<Stats>,
     clocks: (ResMut<WorldClock>, ResMut<SurvivalClock>),
+    mut reserves: ResMut<crate::reserves::Reserves>,
     mut saves: ResMut<RunSaves>,
     mut player: Single<&mut Transform, With<Player>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
     benches: Query<Entity, With<Workbench>>,
+    bags: Query<Entity, With<Bag>>,
     hud: Res<Hud>,
 ) {
     match saves.load() {
         Some(loaded) => {
             *inv = loaded.inventory;
+            *reserves = loaded.reserves;
             *crafting = Default::default();
             *stats = loaded.stats;
             let (mut clock, mut survival_clock) = clocks;
@@ -313,6 +326,7 @@ fn on_load(
             player.translation.x = p.x;
             player.translation.y = p.y;
             restore_workbenches(&mut commands, &benches, &hud, loaded.workbenches);
+            restore_bags(&mut commands, &bags, &hud, loaded.bags);
             if let Ok(mut t) = status.single_mut() {
                 **t = "Loaded!".to_string();
             }
@@ -322,6 +336,20 @@ fn on_load(
                 **t = "No save found".to_string();
             }
         }
+    }
+}
+
+fn restore_bags(
+    commands: &mut Commands,
+    existing: &Query<Entity, With<Bag>>,
+    hud: &Hud,
+    saved: Vec<(Vec2, Bag)>,
+) {
+    for entity in existing {
+        commands.entity(entity).despawn();
+    }
+    for (pos, bag) in saved {
+        bag.spawn(commands, hud, pos);
     }
 }
 

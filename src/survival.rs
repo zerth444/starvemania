@@ -8,13 +8,13 @@ use bevy::prelude::*;
 use crate::berries::BerryBush;
 use crate::campfire::{Campfire, Workbench};
 use crate::crafting::Crafting;
+use crate::creatures::{Creature, Population};
 use crate::daylight::WorldClock;
 use crate::hud::{Notice, SelectedSlot};
 use crate::inventory::{Inventory, ItemKind};
 use crate::lakes::{Droplet, Lakes, Ripple};
 use crate::player::{AttackState, Player, PlayerTerrain};
 use crate::save::RunSaves;
-use crate::wolves::{Wolf, WolfDrop, WolfPopulation};
 use crate::world::Feedback;
 use crate::GameState;
 
@@ -30,6 +30,7 @@ const NIGHT_COOLING: f32 = 7.6;
 const CAMPFIRE_WARMTH: f32 = 3.0;
 const FIRE_DAMAGE_PER_SECOND: f32 = 10.0;
 const HP_DRAIN_PER_EMPTY: f32 = 2.5;
+const REGEN_DELAY: f32 = 10.0;
 const HP_REGEN: f32 = 1.0;
 const DRINK_RATE: f32 = 4.0;
 const REGEN_THRESHOLD: f32 = MAX_STAT * 0.8;
@@ -64,6 +65,7 @@ impl StatKind {
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Stats {
     pub(crate) health: f32,
+    pub(crate) since_damage: f32,
     pub(crate) hunger: f32,
     pub(crate) cold: f32,
     pub(crate) thirst: f32,
@@ -73,6 +75,7 @@ impl Default for Stats {
     fn default() -> Self {
         Self {
             health: MAX_STAT,
+            since_damage: REGEN_DELAY + NEEDS_INTERVAL,
             hunger: MAX_STAT,
             cold: MAX_STAT,
             thirst: MAX_STAT,
@@ -80,7 +83,17 @@ impl Default for Stats {
     }
 }
 
+// Advance only in live gameplay, before this frame's hits and survival tick.
+pub(crate) fn advance_damage_timer(time: Res<Time>, mut stats: ResMut<Stats>) {
+    stats.since_damage = (stats.since_damage + time.delta_secs()).min(REGEN_DELAY + NEEDS_INTERVAL);
+}
+
 impl Stats {
+    pub(crate) fn take_damage(&mut self, amount: f32) {
+        self.health = (self.health - amount).max(0.0);
+        self.since_damage = 0.0;
+    }
+
     pub(crate) fn get(&self, kind: StatKind) -> f32 {
         match kind {
             StatKind::Health => self.health,
@@ -96,7 +109,7 @@ impl Stats {
         };
         self.hunger = (self.hunger + restoration).min(MAX_STAT);
         if item == ItemKind::RawMeat {
-            self.health = (self.health - 5.0).max(0.0);
+            self.take_damage(5.0);
         }
         self.health <= 0.0
     }
@@ -133,7 +146,7 @@ impl Stats {
 
         let damage = HP_DRAIN_PER_EMPTY * empty * dt + FIRE_DAMAGE_PER_SECOND * burn_time;
         if damage > 0.0 {
-            self.health = (self.health - damage).max(0.0);
+            self.take_damage(damage);
         } else if self.health > 0.0 {
             let ready = needs
                 .into_iter()
@@ -144,7 +157,9 @@ impl Stats {
                 2 => 1.0,
                 _ => 0.0,
             };
-            self.health = (self.health + HP_REGEN * multiplier * dt).min(MAX_STAT);
+            // The first three-second tick after a hit only pays for time outside the lockout.
+            let eligible = (self.since_damage - REGEN_DELAY).clamp(0.0, dt);
+            self.health = (self.health + HP_REGEN * multiplier * eligible).min(MAX_STAT);
         }
         self.health <= 0.0
     }
@@ -241,15 +256,17 @@ pub(crate) fn finish_dead_run(
             With<Workbench>,
             With<Ripple>,
             With<Droplet>,
-            With<Wolf>,
-            With<WolfDrop>,
+            With<Creature>,
+            With<crate::bags::Bag>,
+            With<crate::spiders::Web>,
         )>,
     >,
     mut bushes: Query<&mut BerryBush>,
     reset: (
         ResMut<WorldClock>,
         ResMut<SurvivalClock>,
-        ResMut<WolfPopulation>,
+        ResMut<Population>,
+        ResMut<crate::reserves::Reserves>,
     ),
     mut feedback: Query<&mut Feedback>,
 ) {
@@ -257,8 +274,9 @@ pub(crate) fn finish_dead_run(
         ended.save_error = true;
         error!("Could not mark the dead run's save as ended: {error}");
     }
-    let (mut daylight, mut survival_clock, mut wolves) = reset;
-    *wolves = WolfPopulation::default();
+    let (mut daylight, mut survival_clock, mut creatures,mut reserves) = reset;
+    *reserves = Default::default();
+    *creatures = Population::default();
     *daylight = WorldClock::default();
     *survival_clock = SurvivalClock::default();
     *inventory = Inventory::default();
@@ -390,6 +408,7 @@ mod tests {
             hunger: 0.0,
             thirst: 50.0,
             cold: 50.0,
+            ..default()
         };
         assert!(!stats.advance(1.0, 0.0, 0.0, 0.0, 0.0));
         assert!(stats.health < 10.0);
@@ -399,9 +418,32 @@ mod tests {
             hunger: 0.0,
             thirst: 0.0,
             cold: 0.0,
+            ..default()
         };
         assert!(dying.advance(1.0, 0.0, 0.0, 0.0, 0.0));
         assert_eq!(dying.health, 0.0);
+    }
+
+    #[test]
+    fn taking_damage_restarts_ten_seconds_without_regeneration() {
+        let mut world = World::new();
+        world.init_resource::<Stats>();
+        world.init_resource::<Time>();
+        let step = |world: &mut World, seconds: u64| {
+            world
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_secs(seconds));
+            world.run_system_cached(advance_damage_timer).unwrap();
+            let mut stats = world.resource_mut::<Stats>();
+            stats.advance(3., 0., 0., 0., 0.);
+            stats.health
+        };
+        world.resource_mut::<Stats>().take_damage(9.);
+        assert_eq!(step(&mut world, 9), 91.);
+        world.resource_mut::<Stats>().eat_food(ItemKind::RawMeat);
+        assert_eq!(step(&mut world, 1), 86.);
+        assert_eq!(step(&mut world, 9), 86.);
+        assert!((step(&mut world, 1) - 87.3).abs() < 0.001);
     }
 
     #[test]
@@ -412,6 +454,7 @@ mod tests {
                 hunger: 82.0,
                 thirst,
                 cold,
+                ..default()
             };
             assert!(!stats.advance(1.0, 0.0, 0.0, 0.0, 0.0));
             assert!((stats.health - (50.0 + recovered)).abs() < 0.001);

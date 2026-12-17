@@ -22,7 +22,7 @@ use crate::{
     lakes::Lakes,
     player::Player,
     survival::Stats,
-    wolves::{spawn_wolf, Wolf, WolfArt, WolfDrop, WOLF_RADIUS},
+    creatures::{spawn_wolf, Creature, CreatureArt, CREATURE_RADIUS},
     world::Collider,
     GameState,
 };
@@ -143,11 +143,10 @@ fn drive_player(
     mut window: Single<&mut Window>,
     player: Single<&Transform, With<Player>>,
     camera: Single<(&Camera, &GlobalTransform), With<Camera2d>>,
-    wolves: Query<&Transform, With<Wolf>>,
-    drops: Query<&Transform, With<WolfDrop>>,
-    obstacles: Query<(&Transform, &Collider), (Without<Player>, Without<Wolf>)>,
+    creatures: Query<&Transform, With<Creature>>,
+    obstacles: Query<(&Transform, &Collider), (Without<Player>, Without<Creature>)>,
     lakes: Res<Lakes>,
-    art: Res<WolfArt>,
+    art: Res<CreatureArt>,
 ) {
     recording.tick += 1;
     let seconds = recording.tick as f32 / SIMULATION_FPS as f32;
@@ -163,10 +162,10 @@ fn drive_player(
                         .find(|&at| {
                             (1..=12).all(|step| {
                                 let p = start.lerp(at, step as f32 / 12.0);
-                                !lakes.contains_with_margin(p, WOLF_RADIUS)
+                                !lakes.contains_with_margin(p, CREATURE_RADIUS)
                                     && obstacles.iter().all(|(transform, collider)| {
                                         p.distance(transform.translation.truncate())
-                                            > collider.radius + WOLF_RADIUS + 6.0
+                                            > collider.radius + CREATURE_RADIUS + 6.0
                                     })
                             })
                         })
@@ -174,10 +173,10 @@ fn drive_player(
                 .unwrap_or(start + Vec2::X * 150.0);
             spawn_wolf(&mut commands, &art, at, 21);
         }
-        let target = wolves.iter().next().or_else(|| drops.iter().next());
+        let target = creatures.iter().next();
         let delta = target.map_or(Vec2::ZERO, |target| target.translation.truncate() - start);
         let fighting = recording.tick >= WOLF_FIGHT_AT;
-        let move_toward = fighting && delta.length() > if wolves.is_empty() { 21.0 } else { 60.0 };
+        let move_toward = fighting && delta.length() > 60.0;
         for (key, active) in [
             (KeyCode::KeyD, move_toward && delta.x > 8.0),
             (KeyCode::KeyA, move_toward && delta.x < -8.0),
@@ -190,7 +189,7 @@ fn drive_player(
                 keys.release(key);
             }
         }
-        if fighting && !wolves.is_empty() {
+        if fighting && !creatures.is_empty() {
             mouse.press(MouseButton::Left);
         } else {
             mouse.release(MouseButton::Left);
@@ -239,7 +238,7 @@ fn capture(
     stats: Res<Stats>,
     player: Single<&Transform, With<Player>>,
     screenshots: Query<(), With<Screenshot>>,
-    wolves: Query<(&Wolf, &Transform)>,
+    creatures: Query<(&Creature, &Transform)>,
     inventory: Res<Inventory>,
     mut last_battle: Local<Option<(Option<u8>, u64, u64)>>,
     mut last_phase: Local<Option<DayPhase>>,
@@ -264,7 +263,7 @@ fn capture(
         inventory.count(ItemKind::WolfFur),
     );
     if recording.wolf_demo {
-        let sample = wolves.iter().next();
+        let sample = creatures.iter().next();
         let snapshot = (sample.map(|(wolf, _)| wolf.health()), meat, fur);
         if let Some((_, wolf_transform)) = sample {
             let wolf_pos = wolf_transform.translation.truncate();
@@ -304,7 +303,7 @@ fn capture(
             );
         }
         if recording.wolf_demo
-            && (meat != 2 || fur != 1 || !wolves.is_empty() || recording.closest_wolf > 1.5)
+            && (meat != 2 || fur != 1 || !creatures.is_empty() || recording.closest_wolf > 1.5)
         {
             error!("Wolf playtest did not establish body overlap, finish the battle, and collect the loot");
             exit.write(AppExit::error());

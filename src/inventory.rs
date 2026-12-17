@@ -2,7 +2,7 @@ use bevy::prelude::*;
 
 use crate::world::ResourceKind;
 
-pub(crate) const HOTBAR_SLOTS: usize = 10;
+pub(crate) const HOTBAR_SLOTS: usize = 8;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ItemKind {
@@ -16,6 +16,7 @@ pub(crate) enum ItemKind {
     RawMeat,
     CookedMeat,
     WolfFur,
+    SpiderWeb,
     Campfire,
     Workbench,
 }
@@ -36,13 +37,14 @@ impl ItemKind {
                 | Self::RawMeat
                 | Self::CookedMeat
                 | Self::WolfFur
+                | Self::SpiderWeb
         )
     }
 
     pub(crate) fn is_material(self) -> bool {
         matches!(
             self,
-            Self::Resource(_) | Self::RawMeat | Self::CookedMeat | Self::WolfFur
+            Self::Resource(_) | Self::RawMeat | Self::CookedMeat | Self::WolfFur | Self::SpiderWeb
         )
     }
 
@@ -79,9 +81,29 @@ pub(crate) struct Stack {
 #[derive(Resource, Default, Clone)]
 pub(crate) struct Inventory {
     pub(crate) slots: [Option<Stack>; HOTBAR_SLOTS],
+    // Only populated when loading a ten-slot save. Never accepts new loot.
+    pub(crate) legacy: [Option<Stack>; 2],
+}
+
+pub(crate) fn restore_old_slots(mut inventory: ResMut<Inventory>) {
+    if inventory.is_changed() && inventory.legacy.iter().any(Option::is_some) {
+        inventory.restore_legacy();
+    }
 }
 
 impl Inventory {
+    pub(crate) fn restore_legacy(&mut self) {
+        for (i, pending) in self.legacy.into_iter().enumerate() {
+            if let Some(stack) = pending {
+                if self.add(stack.kind, stack.n)
+                    || (!stack.kind.stackable() && self.count(stack.kind) > 0)
+                {
+                    self.legacy[i] = None;
+                }
+            }
+        }
+    }
+
     /// Добавляет в существующую стопку этого типа, иначе в первый свободный слот.
     pub(crate) fn add(&mut self, kind: impl Into<ItemKind>, n: u32) -> bool {
         let kind = kind.into();

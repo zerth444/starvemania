@@ -5,8 +5,7 @@
 use bevy::prelude::*;
 use std::f32::consts::{PI, TAU};
 
-use crate::player::Player;
-use crate::visuals::{Shared, triangle_fan_mesh};
+use crate::visuals::{triangle_fan_mesh, Shared};
 use crate::world::{Rng, WORLD_HALF};
 
 const LAKE_COUNT: usize = 3;
@@ -387,7 +386,7 @@ pub(crate) struct Droplet {
     mat: Handle<ColorMaterial>,
 }
 
-#[derive(Default)]
+#[derive(Component, Default)]
 pub(crate) struct TrailState {
     last: Option<Vec2>,
     was_in: bool,
@@ -407,60 +406,57 @@ fn foam(alpha: f32) -> Color {
     Color::srgba(0.86, 0.96, 1.0, alpha)
 }
 
-/// Следит за игроком: в воде во время движения оставляет всплески,
-/// на входе и выходе из воды — большой всплеск.
+/// Water entry, exit and travel effects are tracked per swimmer.
 pub(crate) fn water_trail(
     mut commands: Commands,
     lakes: Res<Lakes>,
     assets: Res<SplashAssets>,
     sh: Res<Shared>,
     mut mats: ResMut<Assets<ColorMaterial>>,
-    player: Query<&Transform, With<Player>>,
-    mut state: Local<TrailState>,
+    mut swimmers: Query<(&Transform, &mut TrailState)>,
 ) {
-    let Ok(tf) = player.single() else {
-        return;
-    };
-    let st = &mut *state;
-    let pos = tf.translation.truncate();
-    let in_water = lakes.contains(pos);
-    let delta = pos - st.last.unwrap_or(pos);
-    let moved = delta.length();
-    st.last = Some(pos);
-    let dir = if moved > 0.01 {
-        delta / moved
-    } else {
-        Vec2::ZERO
-    };
+    for (tf, mut st) in &mut swimmers {
+        let pos = tf.translation.truncate();
+        let in_water = lakes.contains(pos);
+        let delta = pos - st.last.unwrap_or(pos);
+        let moved = delta.length();
+        st.last = Some(pos);
+        let dir = if moved > 0.01 {
+            delta / moved
+        } else {
+            Vec2::ZERO
+        };
 
-    if in_water != st.was_in {
-        st.was_in = in_water;
-        st.counter = st.counter.wrapping_add(7);
-        spawn_splash(
-            &mut commands,
-            &mut mats,
-            &assets,
-            &sh,
-            pos,
-            dir,
-            true,
-            st.counter,
-        );
-    } else if in_water {
-        st.travelled += moved;
-        while st.travelled >= SPLASH_STEP {
-            st.travelled -= SPLASH_STEP;
+        if in_water != st.was_in {
+            st.travelled = 0.;
+            st.was_in = in_water;
             st.counter = st.counter.wrapping_add(7);
             spawn_splash(
                 &mut commands,
                 &mut mats,
                 &assets,
                 &sh,
-                pos - dir * 6.0,
+                pos,
                 dir,
-                false,
+                true,
                 st.counter,
             );
+        } else if in_water {
+            st.travelled += moved;
+            while st.travelled >= SPLASH_STEP {
+                st.travelled -= SPLASH_STEP;
+                st.counter = st.counter.wrapping_add(7);
+                spawn_splash(
+                    &mut commands,
+                    &mut mats,
+                    &assets,
+                    &sh,
+                    pos - dir * 6.0,
+                    dir,
+                    false,
+                    st.counter,
+                );
+            }
         }
     }
 }

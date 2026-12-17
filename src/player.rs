@@ -6,28 +6,29 @@ use std::hash::{BuildHasher, RandomState};
 
 use crate::berries::BerryBush;
 use crate::crafting::Crafting;
+use crate::creatures::{Creature, CREATURE_RADIUS};
 use crate::hud::{cursor_over_hotbar, DragState, Notice, SelectedSlot};
 use crate::inventory::{Inventory, ItemKind};
 use crate::lakes::{Lakes, WATER_SPEED_MUL};
 use crate::settings::Settings;
 use crate::visuals::{Hud, Shared};
-use crate::wolves::{Wolf, WOLF_RADIUS};
 use crate::world::{Collider, Feedback, Resource, ResourceKind, Rng, WORLD_HALF};
 
 pub(crate) const PLAYER_R: f32 = 26.0;
 const PLAYER_LIMIT: f32 = WORLD_HALF - PLAYER_R - 8.0;
-const PLAYER_SPEED: f32 = 230.0;
+const PLAYER_SPEED: f32 = 210.0 * crate::MOVEMENT_SCALE;
+const SWORD_SPEED: f32 = 180.0 * crate::MOVEMENT_SCALE;
 
 const HAND_R: f32 = 6.5;
 const HAND_READY: Vec2 = Vec2::new(4.0, 35.0);
 const HAND_SWING_ANGLE: f32 = 0.80;
-const SWING_TIME: f32 = 0.32; // удар медленнее
-const ATTACK_COOLDOWN: f32 = 0.55; // пауза между ударами больше
+const SWING_TIME: f32 = 0.36; // удар медленнее
+const ATTACK_COOLDOWN: f32 = 0.62; // пауза между ударами больше
 const HIT_MOMENT: f32 = 0.5;
 const REACH: f32 = 14.0;
 
 const WOOD_PER_HIT: u32 = 1;
-const PICKAXE_HAND: f32 = -1.0;
+const TOOL_HAND: f32 = -1.0;
 const PICKAXE_GRIP_ANGLE: f32 = -0.05;
 const PICKAXE_GRIP_PIXEL: Vec2 = Vec2::new(27.0, 76.0);
 // This is the v2 texture's original hilt, measured in top-left-origin image pixels.
@@ -38,14 +39,17 @@ const SWORD_SPRITE_SIZE: f32 = 53.0;
 // Convert the artwork's grip into a Bevy anchor (which has world +Y up) and
 // remove the diagonal baked into the texture without resampling the artwork.
 fn sword_mount() -> (Anchor, f32) {
-    let axe = SWORD_PAINTED_AXIS.normalize();
-    let grip = (SWORD_HILT_PIXEL + axe * 5.0) / 96.0 - Vec2::splat(0.5);
-    (Anchor(grip * Vec2::new(1.0, -1.0)), axe.to_angle())
+    let grip = SWORD_HILT_PIXEL / 96.0 - Vec2::splat(0.5);
+    // Angle the blade slightly outward at rest. The shared wrist rotation
+    // brings the point onto the aim axis at the peak of the strike.
+    let angle = SWORD_PAINTED_AXIS.to_angle() - 0.21;
+    (Anchor(grip * Vec2::new(1.0, -1.0)), angle)
 }
 
 const AIM_CONE: f32 = 0.6; // полу-угол конуса удара (рад, ~34°)
 
 #[derive(Component)]
+#[require(crate::lakes::TrailState)]
 pub(crate) struct Player;
 
 #[derive(Clone, Copy)]
@@ -61,6 +65,24 @@ pub(crate) struct AttackState {
     cooldown: f32,
     swing: Option<Swing>,
     next_hand: f32,
+}
+
+impl AttackState {
+    fn held_tool(&self, selected: &SelectedSlot, inventory: &Inventory) -> Option<ItemKind> {
+        self.swing
+            .map_or_else(|| selected.tool(inventory), |swing| swing.tool)
+    }
+
+    fn speed(&self, tool: Option<ItemKind>) -> f32 {
+        if tool.and_then(ItemKind::sword_rank).is_none() {
+            PLAYER_SPEED
+        } else if self.cooldown > 0.0 {
+            // Include recovery so repeated attacks never grant a burst of speed.
+            crate::creatures::CHASE_SPEED
+        } else {
+            SWORD_SPEED
+        }
+    }
 }
 
 impl Default for AttackState {
@@ -184,7 +206,7 @@ pub(crate) fn setup_player(
                     Visibility::default(),
                 ))
                 .with_children(|h| {
-                    if side == PICKAXE_HAND {
+                    if side == TOOL_HAND {
                         h.spawn((
                             HeldTool,
                             Sprite {
@@ -239,15 +261,23 @@ pub(crate) fn move_player(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     mut player: Single<&mut Transform, With<Player>>,
-    colliders: Query<(&Transform, &Collider), (Without<Player>, Without<Wolf>)>,
+    colliders: Query<(&Transform, &Collider), (Without<Player>, Without<Creature>)>,
     lakes: Res<Lakes>,
+    atk: Single<&AttackState, With<Player>>,
+    selected: Res<SelectedSlot>,
+    inventory: Res<Inventory>,
     mut wade: Local<f32>,
+    webs: Query<(), With<crate::spiders::Web>>,
 ) {
+    if !webs.is_empty() {
+        return;
+    }
     // «глубина вхождения» в воду плавно растёт/спадает, чтобы скорость менялась мягко
     let in_water = lakes.contains(player.translation.truncate());
     let target = if in_water { 1.0 } else { 0.0 };
     *wade += (target - *wade) * (1.0 - (-10.0 * time.delta_secs()).exp());
-    let speed = PLAYER_SPEED * (1.0 - (1.0 - WATER_SPEED_MUL) * *wade);
+    let speed =
+        atk.speed(atk.held_tool(&selected, &inventory)) * (1.0 - (1.0 - WATER_SPEED_MUL) * *wade);
 
     let mut dir = Vec2::ZERO;
     if keys.pressed(KeyCode::KeyW) || keys.pressed(KeyCode::ArrowUp) {
@@ -312,7 +342,7 @@ pub(crate) fn attack_input(
     if !blocked && mouse.pressed(MouseButton::Left) && atk.cooldown <= 0.0 && atk.swing.is_none() {
         let tool = selected.tool(&inventory);
         let hand = if tool.is_some() {
-            PICKAXE_HAND
+            TOOL_HAND
         } else {
             atk.next_hand
         };
@@ -330,6 +360,9 @@ pub(crate) fn attack_input(
 }
 
 pub(crate) fn advance_swing(
+    mut reserves: ResMut<crate::reserves::Reserves>,
+    mut commands: Commands,
+    mut bags: Query<(Entity, &Transform, &mut crate::bags::Bag)>,
     time: Res<Time>,
     mut inv: ResMut<Inventory>,
     mut notice: ResMut<Notice>,
@@ -344,7 +377,7 @@ pub(crate) fn advance_swing(
         ),
         Without<Player>,
     >,
-    mut wolves: Query<(&Transform, &mut Wolf), Without<Player>>,
+    mut creatures: Query<(&Transform, &mut Creature), Without<Player>>,
 ) {
     let (p_tf, mut atk) = player.into_inner();
     let Some(mut swing) = atk.swing else {
@@ -367,23 +400,40 @@ pub(crate) fn advance_swing(
             Some(ItemKind::StonePickaxe | ItemKind::GoldenPickaxe) => (2, REACH),
             _ => (1, REACH),
         };
-        for (transform, mut wolf) in &mut wolves {
+        for (transform, mut creature) in &mut creatures {
             let to = transform.translation.truncate() - p_pos;
             let d = to.length();
-            // The strike starts inside its target when the wolf is on top of us.
-            let in_arc = d <= WOLF_RADIUS
+            // The strike starts inside its target when the creature is on top of us.
+            let in_arc = d <= CREATURE_RADIUS
                 || facing.dot(to / d).clamp(-1.0, 1.0).acos()
-                    <= AIM_CONE + (WOLF_RADIUS / d).clamp(0.0, 1.0).asin();
-            if d <= PLAYER_R + WOLF_RADIUS + reach && in_arc {
-                wolf.hit(damage);
+                    <= AIM_CONE + (CREATURE_RADIUS / d).clamp(0.0, 1.0).asin();
+            if d <= PLAYER_R + CREATURE_RADIUS + reach && in_arc {
+                creature.hit(damage);
             }
         }
-        if swing.tool.and_then(ItemKind::sword_rank).is_some() {
-            atk.swing = if swing.t >= 1.0 { None } else { Some(swing) };
-            return;
+
+        // Aim at one bag at a time, even when several lie within the swing.
+        let radius = crate::bags::RADIUS;
+        let target = bags
+            .iter_mut()
+            .filter_map(|(id, tf, bag)| {
+                let delta = tf.translation.truncate() - p_pos;
+                let d = delta.length();
+                let angle = facing.dot(delta.normalize_or_zero()).clamp(-1., 1.).acos();
+                (d <= radius
+                    || (d <= PLAYER_R + radius + reach && angle <= AIM_CONE + (radius / d).asin()))
+                .then_some((id, bag, d + angle * 32.))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2));
+        if let Some((id, mut bag, _)) = target {
+            if bag.strike(&mut inv, &mut notice) {
+                commands.entity(id).despawn();
+            }
         }
 
+        let mut full = false;
         let (wood, stone, gold) = match swing.tool {
+            Some(tool) if tool.sword_rank().is_some() => (0, 0, 0),
             Some(ItemKind::GoldenPickaxe) => (6, 3, 2),
             Some(ItemKind::StonePickaxe) => (4, 2, 1),
             Some(ItemKind::WoodenPickaxe) => (2, 1, 0),
@@ -392,7 +442,7 @@ pub(crate) fn advance_swing(
         for (tf, res, mut fb, col, bush) in &mut resources {
             let to = tf.translation.truncate() - p_pos;
             let d = to.length();
-            if !(0.001..=PLAYER_R + col.radius + REACH).contains(&d) {
+            if !(0.001..=PLAYER_R + col.radius + reach).contains(&d) {
                 continue;
             }
             let ang = facing.dot(to / d).clamp(-1.0, 1.0).acos();
@@ -402,68 +452,39 @@ pub(crate) fn advance_swing(
                 continue;
             }
 
-            let (shake, pulse) = match res.kind {
-                ResourceKind::Tree => {
-                    inv.add(ResourceKind::Tree, wood);
-                    (1.0, 1.0)
-                }
-                ResourceKind::Rock if stone > 0 => {
-                    inv.add(ResourceKind::Rock, stone);
-                    (0.8, 0.75)
-                }
-                ResourceKind::Gold if gold > 0 => {
-                    inv.add(ResourceKind::Gold, gold);
-                    (0.8, 0.75)
-                }
-                ResourceKind::Rock | ResourceKind::Gold => {
-                    notice.show("You need a suitable tool to mine this");
-                    (0.5, 0.4)
-                }
+            let (amount, shake, pulse) = match res.kind {
+                ResourceKind::Tree => (wood, 1.0, 1.0),
+                ResourceKind::Rock => (stone, 0.8, 0.75),
+                ResourceKind::Gold => (gold, 0.8, 0.75),
                 ResourceKind::Berry => {
                     let Some(mut bush) = bush else { continue };
-                    bush.harvest(&mut inv);
-                    (0.55, 0.65)
+                    full |= bush.has_berries() && !bush.harvest(&mut inv);
+                    fb.shake = 0.55;
+                    fb.pulse = 0.65;
+                    continue;
+                }
+            };
+            let (shake, pulse) = if amount == 0 {
+                notice.show("You need a suitable tool to mine this");
+                (0.5, 0.4)
+            } else {
+                match reserves.harvest(tf.translation.truncate(), res.kind, amount, &mut inv) {
+                    Ok(0) => (0.2, 0.0),
+                    Ok(_) => (shake, pulse),
+                    Err(()) => {
+                        full = true;
+                        (shake, pulse)
+                    }
                 }
             };
             fb.shake = shake;
             fb.pulse = pulse;
         }
+        if full {
+            notice.show(crate::bags::FULL);
+        }
     }
     atk.swing = if swing.t >= 1.0 { None } else { Some(swing) };
-}
-
-fn sword_pose(side: f32, swing: Option<f32>, bob: f32) -> (Vec2, f32) {
-    let rest = Vec2::new(25.0, side * (21.0 + bob * 0.45));
-    let ready_angle = -side * 0.42;
-    let Some(t) = swing else {
-        return (rest, ready_angle);
-    };
-    // Keep the existing endpoints, maximum extension, angles and timing. Use one
-    // continuous motion through impact; the old per-key ease came to a stop there.
-    let rest = rest.extend(ready_angle);
-    let windup = Vec3::new(13.0, side * 26.0, side * 0.82);
-    let impact = Vec3::new(34.0, side * 11.0, 0.0);
-    let follow = Vec3::new(25.0, -side * 10.0, -side * 0.92);
-    let impact_velocity = Vec3::new(0.0, -side * 76.0, -side * 3.70);
-    let still = Vec3::ZERO;
-    let segment = |t0: f32, t1: f32, start: Vec3, end: Vec3, start_v: Vec3, end_v: Vec3| {
-        let span = t1 - t0;
-        let u = ((t - t0) / span).clamp(0.0, 1.0);
-        let u2 = u * u;
-        let u3 = u2 * u;
-        start.lerp(end, 3.0 * u2 - 2.0 * u3)
-            + span * ((u3 - 2.0 * u2 + u) * start_v + (u3 - u2) * end_v)
-    };
-    let pose = if t < 0.23 {
-        segment(0.0, 0.23, rest, windup, still, still)
-    } else if t < HIT_MOMENT {
-        segment(0.23, HIT_MOMENT, windup, impact, still, impact_velocity)
-    } else if t < 0.70 {
-        segment(HIT_MOMENT, 0.70, impact, follow, impact_velocity, still)
-    } else {
-        segment(0.70, 1.0, follow, rest, still, still)
-    };
-    (pose.truncate(), pose.z)
 }
 
 pub(crate) fn animate_hands(
@@ -475,9 +496,7 @@ pub(crate) fn animate_hands(
     hud: Res<Hud>,
     mut hands: Query<(&Hand, &mut Transform), (Without<Player>, Without<HeldTool>)>,
 ) {
-    let tool = atk
-        .swing
-        .map_or_else(|| selected.tool(&inv), |swing| swing.tool);
+    let tool = atk.held_tool(&selected, &inv);
     let sword = tool.and_then(ItemKind::sword_rank).is_some();
     let (mut visibility, mut sprite, mut anchor, mut mount) = held.into_inner();
     visibility.set_if_neq(if tool.is_some() {
@@ -511,16 +530,6 @@ pub(crate) fn animate_hands(
 
     let bob = (time.elapsed_secs() * 3.0).sin() * 1.5;
     for (hand, mut tf) in &mut hands {
-        if sword && hand.side == PICKAXE_HAND {
-            let swing = atk
-                .swing
-                .filter(|swing| swing.hand == hand.side)
-                .map(|swing| swing.t);
-            let (position, angle) = sword_pose(hand.side, swing, bob);
-            tf.translation = position.extend(0.008);
-            tf.rotation = Quat::from_rotation_z(angle);
-            continue;
-        }
         let ready = Vec2::new(HAND_READY.x, hand.side * HAND_READY.y);
         let idle = ready + Vec2::new(0.0, hand.side * bob);
         let swing = atk.swing.filter(|swing| swing.hand == hand.side);
@@ -542,76 +551,70 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn sword_grip_faces_forward_at_rest_and_sweeps_on_both_sides_of_the_hit() {
-        let (idle, idle_angle) = sword_pose(PICKAXE_HAND, None, 0.0);
-        assert!(idle.x > 0.0 && idle.y.abs() < 23.0);
-        assert!(idle_angle > 0.0 && idle_angle.cos() > 0.9);
+    fn sword_grip_stays_centered_and_tip_reaches_the_aim_axis_at_impact() {
         let (anchor, correction) = sword_mount();
-        let texture_y_flip = Vec2::new(1.0, -1.0);
-        let mount = Mat2::from_angle(correction);
         let axis = SWORD_PAINTED_AXIS.normalize();
-        let texture_grip = SWORD_HILT_PIXEL + axis * 5.0;
-        // Test the same origin and axes used by Bevy to place the sprite quad at the hand.
-        let local = |pixel| {
-            mount
-                * (((pixel / 96.0 - Vec2::splat(0.5)) * texture_y_flip - anchor.0)
+        let local = |pixel: Vec2| {
+            Mat2::from_angle(correction)
+                * (((pixel / 96.0 - Vec2::splat(0.5)) * Vec2::new(1., -1.) - anchor.0)
                     * SWORD_SPRITE_SIZE)
         };
-        assert!(local(texture_grip).length() < 0.001);
-        assert!(local(texture_grip + axis * 30.0).normalize().dot(Vec2::X) > 0.999);
-        for aim in [-2.7, -1.5, 0.0, 2.25] {
-            for at in [None, Some(0.23), Some(HIT_MOMENT), Some(0.7)] {
-                let (hand, sweep) = sword_pose(PICKAXE_HAND, at, 0.0);
-                let world = Mat2::from_angle(aim);
-                let grip = world * (hand + Mat2::from_angle(sweep) * local(texture_grip));
-                assert!(grip.distance(world * hand) < 0.001);
-                if at.is_none() {
-                    let forward =
-                        world * Mat2::from_angle(sweep) * local(texture_grip + axis * 30.0);
-                    assert!(forward.normalize().dot(world * Vec2::X) > 0.90);
-                }
-            }
-        }
-        let (_, windup) = sword_pose(PICKAXE_HAND, Some(0.23), 0.0);
-        let (hit, hit_angle) = sword_pose(PICKAXE_HAND, Some(HIT_MOMENT), 0.0);
-        let (_, follow_through) = sword_pose(PICKAXE_HAND, Some(0.70), 0.0);
-        assert_eq!(hit_angle, 0.0);
-        assert!(hit.x > idle.x && windup < 0.0 && follow_through > 0.0);
+        assert!(local(SWORD_HILT_PIXEL).length() < 0.001);
+        let tip = local(SWORD_HILT_PIXEL + axis * 75.);
+        assert!(tip.x > 35. && tip.y < 0.);
+        let impact = Vec2::new(34., -23.) + Mat2::from_angle(HAND_SWING_ANGLE) * tip;
+        assert!(impact.x > 65. && impact.y.abs() < 1.);
     }
 
     #[test]
-    fn full_width_sword_sweep_keeps_moving_through_the_hit_then_recovers_once() {
-        for side in [-1.0f32, 1.0] {
-            let at = |t| sword_pose(side, Some(t), 0.0);
-            let windup = at(0.23);
-            let impact = at(HIT_MOMENT);
-            let follow = at(0.7);
-            assert_eq!(windup, (Vec2::new(13.0, side * 26.0), side * 0.82));
-            assert_eq!(impact, (Vec2::new(34.0, side * 11.0), 0.0));
-            assert_eq!(follow, (Vec2::new(25.0, -side * 10.0), -side * 0.92));
-            let (before, before_angle) = at(HIT_MOMENT - 0.001);
-            let (after, after_angle) = at(HIT_MOMENT + 0.001);
-            assert!((before.y - after.y).abs() > 0.12);
-            assert!((before_angle - after_angle).abs() > 0.007);
-            for (start, end, dir) in [(0.0, 0.23, side), (0.23, 0.70, -side), (0.70, 1.0, side)] {
-                let mut prev = at(start);
-                for i in 1..=100 {
-                    let curr = at(start + (end - start) * i as f32 / 100.0);
-                    assert!((curr.1 - prev.1) * dir >= -0.00001);
-                    assert!(curr.0.x <= impact.0.x + 0.00001);
-                    if start == 0.23 {
-                        assert!((curr.0.y - prev.0.y) * dir >= -0.00001);
-                    }
-                    prev = curr;
-                }
+    fn sword_weight_and_recovery_apply_to_every_tier() {
+        let mut atk = AttackState::default();
+        for sword in [
+            ItemKind::WoodenSword,
+            ItemKind::StoneSword,
+            ItemKind::GoldenSword,
+        ] {
+            atk.cooldown = 0.;
+            let walk = atk.speed(Some(sword));
+            assert!(walk < atk.speed(None) && walk > crate::creatures::CHASE_SPEED);
+            for remaining in [ATTACK_COOLDOWN, ATTACK_COOLDOWN - SWING_TIME, 0.001] {
+                atk.cooldown = remaining;
+                assert_eq!(atk.speed(Some(sword)), crate::creatures::CHASE_SPEED);
+                assert_eq!(atk.speed(Some(ItemKind::WoodenPickaxe)), PLAYER_SPEED);
             }
-            assert_eq!(at(1.0), sword_pose(side, None, 0.0));
         }
     }
 
     #[test]
     fn one_swing_hits_all_in_range_and_in_front_once() {
         for (second_kind, second_pos, second_radius, second_shake, wood, berries, tool) in [
+            (
+                ResourceKind::Berry,
+                Vec3::new(78., 0., 0.),
+                25.,
+                0.55,
+                0,
+                1,
+                Some(ItemKind::WoodenSword),
+            ),
+            (
+                ResourceKind::Rock,
+                Vec3::new(78., 0., 0.),
+                25.,
+                0.5,
+                0,
+                0,
+                Some(ItemKind::StoneSword),
+            ),
+            (
+                ResourceKind::Gold,
+                Vec3::new(78., 0., 0.),
+                25.,
+                0.5,
+                0,
+                0,
+                Some(ItemKind::GoldenSword),
+            ),
             (
                 ResourceKind::Tree,
                 Vec3::new(65.0, -46.0, 0.0),
@@ -687,13 +690,10 @@ mod tests {
         ] {
             let mut world = World::new();
             let mut time = Time::<()>::default();
-            time.advance_by(Duration::from_millis(if tool.is_some() {
-                230
-            } else {
-                170
-            }));
+            time.advance_by(Duration::from_secs_f32(SWING_TIME * 0.6));
             world.insert_resource(time);
             world.init_resource::<Inventory>();
+            world.init_resource::<crate::reserves::Reserves>();
             world.init_resource::<Notice>();
             world.spawn((
                 Player,
@@ -709,8 +709,18 @@ mod tests {
                     next_hand: -1.0,
                 },
             ));
+            let tree_shake = if tool.and_then(ItemKind::sword_rank).is_some() {
+                0.5
+            } else {
+                1.0
+            };
             let targets = [
-                (ResourceKind::Tree, Vec3::new(65.0, 46.0, 0.0), 45.0, 1.0),
+                (
+                    ResourceKind::Tree,
+                    Vec3::new(65.0, 46.0, 0.0),
+                    45.0,
+                    tree_shake,
+                ),
                 (second_kind, second_pos, second_radius, second_shake),
                 (ResourceKind::Tree, Vec3::new(160.0, 0.0, 0.0), 45.0, 0.0),
                 (ResourceKind::Tree, Vec3::new(-75.0, 0.0, 0.0), 45.0, 0.0),
