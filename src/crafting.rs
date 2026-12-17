@@ -25,8 +25,14 @@ enum Station {
     Fire,
 }
 
+#[derive(Clone, Copy)]
+enum Product {
+    Item(ItemKind),
+    Backpack,
+}
+
 struct Recipe {
-    result: ItemKind,
+    result: Product,
     ingredients: &'static [(ItemKind, u32)],
     seconds: f32,
     station: Station,
@@ -34,14 +40,14 @@ struct Recipe {
 }
 
 const WOODEN_PICKAXE: Recipe = Recipe {
-    result: ItemKind::WoodenPickaxe,
+    result: Product::Item(ItemKind::WoodenPickaxe),
     ingredients: &[(ItemKind::Resource(ResourceKind::Tree), 20)],
     seconds: 2.0,
     station: Station::None,
     upgrade_from: None,
 };
 const CAMPFIRE: Recipe = Recipe {
-    result: ItemKind::Campfire,
+    result: Product::Item(ItemKind::Campfire),
     ingredients: &[
         (ItemKind::Resource(ResourceKind::Tree), 15),
         (ItemKind::Resource(ResourceKind::Rock), 5),
@@ -51,7 +57,7 @@ const CAMPFIRE: Recipe = Recipe {
     upgrade_from: None,
 };
 const WORKBENCH: Recipe = Recipe {
-    result: ItemKind::Workbench,
+    result: Product::Item(ItemKind::Workbench),
     ingredients: &[
         (ItemKind::Resource(ResourceKind::Tree), 40),
         (ItemKind::Resource(ResourceKind::Rock), 10),
@@ -61,7 +67,7 @@ const WORKBENCH: Recipe = Recipe {
     upgrade_from: None,
 };
 const STONE_PICKAXE: Recipe = Recipe {
-    result: ItemKind::StonePickaxe,
+    result: Product::Item(ItemKind::StonePickaxe),
     ingredients: &[
         (ItemKind::Resource(ResourceKind::Tree), 40),
         (ItemKind::Resource(ResourceKind::Rock), 20),
@@ -71,7 +77,7 @@ const STONE_PICKAXE: Recipe = Recipe {
     upgrade_from: Some(ItemKind::WoodenPickaxe),
 };
 const GOLDEN_PICKAXE: Recipe = Recipe {
-    result: ItemKind::GoldenPickaxe,
+    result: Product::Item(ItemKind::GoldenPickaxe),
     ingredients: &[
         (ItemKind::Resource(ResourceKind::Tree), 60),
         (ItemKind::Resource(ResourceKind::Rock), 40),
@@ -82,14 +88,14 @@ const GOLDEN_PICKAXE: Recipe = Recipe {
     upgrade_from: Some(ItemKind::StonePickaxe),
 };
 const WOODEN_SWORD: Recipe = Recipe {
-    result: ItemKind::WoodenSword,
+    result: Product::Item(ItemKind::WoodenSword),
     ingredients: &[(ItemKind::Resource(ResourceKind::Tree), 30)],
     seconds: 3.0,
     station: Station::None,
     upgrade_from: None,
 };
 const STONE_SWORD: Recipe = Recipe {
-    result: ItemKind::StoneSword,
+    result: Product::Item(ItemKind::StoneSword),
     ingredients: &[
         (ItemKind::Resource(ResourceKind::Tree), 40),
         (ItemKind::Resource(ResourceKind::Rock), 30),
@@ -99,7 +105,7 @@ const STONE_SWORD: Recipe = Recipe {
     upgrade_from: Some(ItemKind::WoodenSword),
 };
 const GOLDEN_SWORD: Recipe = Recipe {
-    result: ItemKind::GoldenSword,
+    result: Product::Item(ItemKind::GoldenSword),
     ingredients: &[
         (ItemKind::Resource(ResourceKind::Tree), 60),
         (ItemKind::Resource(ResourceKind::Rock), 45),
@@ -110,13 +116,20 @@ const GOLDEN_SWORD: Recipe = Recipe {
     upgrade_from: Some(ItemKind::StoneSword),
 };
 const COOK_MEAT: Recipe = Recipe {
-    result: ItemKind::CookedMeat,
+    result: Product::Item(ItemKind::CookedMeat),
     ingredients: &[(ItemKind::RawMeat, 1)],
     seconds: 3.0,
     station: Station::Fire,
     upgrade_from: None,
 };
-const RECIPES: [Recipe; 9] = [
+const BACKPACK: Recipe = Recipe {
+    result: Product::Backpack,
+    ingredients: &[(ItemKind::WolfFur, 10), (ItemKind::SpiderWeb, 7)],
+    seconds: 30.,
+    station: Station::Workbench,
+    upgrade_from: None,
+};
+const RECIPES: [Recipe; 10] = [
     WOODEN_PICKAXE,
     CAMPFIRE,
     WORKBENCH,
@@ -126,26 +139,38 @@ const RECIPES: [Recipe; 9] = [
     STONE_SWORD,
     GOLDEN_SWORD,
     COOK_MEAT,
+    BACKPACK,
 ];
 
 impl Recipe {
     fn already_owned(&self, inventory: &Inventory) -> bool {
-        !self.result.stackable()
+        let Product::Item(result) = self.result else {
+            return inventory.has_backpack();
+        };
+        !result.stackable()
             && inventory.slots.iter().flatten().any(|stack| {
-                stack.kind == self.result
-                    || self
-                        .result
+                stack.kind == result
+                    || result
                         .sword_rank()
                         .zip(stack.kind.sword_rank())
                         .is_some_and(|(desired, owned)| owned > desired)
                     || matches!(
-                        (self.result, stack.kind),
+                        (result, stack.kind),
                         (
                             ItemKind::WoodenPickaxe,
                             ItemKind::StonePickaxe | ItemKind::GoldenPickaxe
                         ) | (ItemKind::StonePickaxe, ItemKind::GoldenPickaxe)
                     )
             })
+    }
+
+    fn has_inputs(&self, inventory: &Inventory) -> bool {
+        self.upgrade_from
+            .is_none_or(|kind| inventory.count(kind) > 0)
+            && self
+                .ingredients
+                .iter()
+                .all(|&(kind, n)| inventory.count(kind) >= u64::from(n))
     }
 
     fn output(&self, inventory: &Inventory) -> Option<Inventory> {
@@ -158,16 +183,20 @@ impl Recipe {
                 return None;
             }
         }
+        let Product::Item(result) = self.result else {
+            updated.equip_backpack();
+            return Some(updated);
+        };
         if let Some(previous) = self.upgrade_from {
             let tool = updated
                 .slots
                 .iter_mut()
                 .flatten()
                 .find(|stack| stack.kind == previous)?;
-            tool.kind = self.result;
+            tool.kind = result;
             return Some(updated);
         }
-        updated.add(self.result, 1).then_some(updated)
+        updated.add(result, 1).then_some(updated)
     }
 }
 
@@ -176,6 +205,7 @@ pub(crate) struct Crafting {
     timer: Option<(usize, Timer)>,
     near_workbench: bool,
     near_fire: bool,
+    no_space: bool,
 }
 
 impl Crafting {
@@ -200,7 +230,7 @@ impl Crafting {
                 .timer
                 .as_ref()
                 .is_some_and(|(active, _)| *active == recipe)
-            || RECIPES[recipe].output(inventory).is_some()
+            || RECIPES[recipe].has_inputs(inventory)
     }
 
     pub(crate) fn blocks_attack(
@@ -222,12 +252,18 @@ impl Crafting {
 
     fn start(&mut self, index: usize, inventory: &Inventory) {
         let recipe = &RECIPES[index];
-        if self.timer.is_none()
-            && self.station_available(recipe.station)
-            && recipe.output(inventory).is_some()
+        if self.timer.is_some()
+            || !self.station_available(recipe.station)
+            || recipe.already_owned(inventory)
+            || !recipe.has_inputs(inventory)
         {
-            self.timer = Some((index, Timer::from_seconds(recipe.seconds, TimerMode::Once)));
+            return;
         }
+        if recipe.output(inventory).is_none() {
+            self.no_space = true;
+            return;
+        }
+        self.timer = Some((index, Timer::from_seconds(recipe.seconds, TimerMode::Once)));
     }
 
     fn tick(&mut self, dt: std::time::Duration, inventory: &mut Inventory) {
@@ -248,6 +284,10 @@ impl Crafting {
             // Applying the recipe in one operation keeps saves and a full hotbar safe.
             if let Some(updated) = RECIPES[*index].output(inventory) {
                 *inventory = updated;
+            } else if RECIPES[*index].has_inputs(inventory)
+                && !RECIPES[*index].already_owned(inventory)
+            {
+                self.no_space = true;
             }
             self.timer = None;
         }
@@ -283,7 +323,10 @@ pub(crate) fn setup_crafting(
     mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
     for (index, recipe) in RECIPES.iter().enumerate() {
-        let icon = icon_for(&hud, recipe.result);
+        let icon = match recipe.result {
+            Product::Item(kind) => icon_for(&hud, kind),
+            Product::Backpack => hud.backpack.clone(),
+        };
         commands
             .spawn((
                 CraftSlot(index),
@@ -357,6 +400,7 @@ fn on_craft_click(
 }
 
 pub(crate) fn advance_crafting(
+    mut notice: ResMut<crate::hud::Notice>,
     time: Res<Time>,
     mut inventory: ResMut<Inventory>,
     mut crafting: ResMut<Crafting>,
@@ -373,6 +417,10 @@ pub(crate) fn advance_crafting(
         .any(|(transform, fire)| fire.warms(transform.translation.truncate(), pos));
     if crafting.timer.is_some() {
         crafting.tick(time.delta(), &mut inventory);
+    }
+    if crafting.no_space {
+        notice.show("Not enough inventory space");
+        crafting.no_space = false;
     }
 }
 
@@ -467,6 +515,64 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn full_inventory_keeps_recipes_visible_without_spending_materials() {
+        let mut inv = Inventory::default();
+        inv.slots.fill(Some(Stack {
+            kind: ResourceKind::Tree.into(),
+            n: 50,
+        }));
+        let mut craft = Crafting::default();
+        assert!(craft.slot_visible(0, &inv));
+        craft.start(0, &inv);
+        assert!(craft.no_space && !craft.is_active());
+        assert_eq!(inv.count(ResourceKind::Tree.into()), 400);
+        inv.slots[0].as_mut().unwrap().n = 20;
+        craft.start(0, &inv);
+        assert!(craft.is_active());
+    }
+
+    #[test]
+    fn backpack_equips_once_without_a_free_slot() {
+        let mut inv = Inventory::default();
+        inv.add(ItemKind::WolfFur, 10);
+        inv.add(ItemKind::SpiderWeb, 6);
+        for kind in [
+            ItemKind::RawMeat,
+            ItemKind::CookedMeat,
+            ItemKind::Campfire,
+            ItemKind::Workbench,
+            ItemKind::GoldenPickaxe,
+            ItemKind::GoldenSword,
+        ] {
+            assert!(inv.add(kind, 1));
+        }
+        let mut craft = Crafting::default();
+        let index = RECIPES.len() - 1;
+        assert!(BACKPACK.output(&inv).is_none());
+        inv.add(ItemKind::SpiderWeb, 1);
+        assert!(inv.slots.iter().all(Option::is_some));
+        craft.start(index, &inv);
+        assert!(!craft.is_active());
+        craft.near_workbench = true;
+        assert!(craft.slot_visible(index, &inv));
+        craft.start(index, &inv);
+        craft.near_workbench = false;
+        craft.tick(Duration::from_secs(29), &mut inv);
+        assert!(!inv.has_backpack());
+        craft.tick(Duration::from_secs(1), &mut inv);
+        assert!(inv.has_backpack());
+        assert_eq!(inv.slots.len(), 12);
+        assert_eq!(inv.slots.iter().flatten().count(), 6);
+        assert_eq!(
+            inv.count(ItemKind::WolfFur) + inv.count(ItemKind::SpiderWeb),
+            0
+        );
+        inv.add(ItemKind::WolfFur, 10);
+        inv.add(ItemKind::SpiderWeb, 7);
+        assert!(BACKPACK.output(&inv).is_none());
+    }
+
+    #[test]
     fn sword_upgrades_preserve_the_slot_and_charge_approved_costs() {
         let mut inventory = Inventory::default();
         for (kind, amount) in [
@@ -540,6 +646,7 @@ mod tests {
     fn native_cooking_uses_the_same_radius_that_keeps_players_warm() {
         let mut world = World::new();
         world.init_resource::<Crafting>();
+        world.init_resource::<crate::hud::Notice>();
         world.init_resource::<Time>();
         let mut inventory = Inventory::default();
         assert!(inventory.add(ItemKind::RawMeat, 1));

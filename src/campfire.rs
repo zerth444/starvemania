@@ -181,7 +181,7 @@ pub(crate) fn place_structure(
     };
     *visibility = Visibility::Visible;
     if !mouse.just_pressed(MouseButton::Left)
-        || cursor_over_hotbar(&window)
+        || cursor_over_hotbar(&window, &inventory)
         || crafting.blocks_attack(&window, &inventory, &settings)
     {
         return;
@@ -196,6 +196,15 @@ pub(crate) fn place_structure(
         Workbench::spawn(&mut commands, pos, hud.workbench.clone());
         return;
     }
+    spawn_fire(&mut commands, pos, &shared, &assets);
+}
+
+pub(crate) fn spawn_fire(
+    commands: &mut Commands,
+    pos: Vec2,
+    shared: &Shared,
+    assets: &CampfireAssets,
+) {
     commands
         .spawn((
             Campfire::lit(),

@@ -41,6 +41,8 @@ pub(crate) struct Hud {
     pub(crate) raw_meat: Handle<Image>,
     pub(crate) cooked_meat: Handle<Image>,
     pub(crate) bag: Handle<Image>,
+    pub(crate) backpack: Handle<Image>,
+    pub(crate) worn_backpack: Handle<Image>,
     pub(crate) web: Handle<Image>,
     pub(crate) wolf_fur: Handle<Image>,
     pub(crate) workbench: Handle<Image>,
@@ -735,6 +737,51 @@ pub(crate) fn sprite_polygon(p: Vec2, points: &[(f32, f32)]) -> f32 {
     }
 }
 
+fn backpack_icon() -> Image {
+    let mut art = Canvas::new(96);
+    let mut shape = |x, y, w, h, r, hex| {
+        art.paint(rgb(hex, 1.), |p| {
+            sd_round_box(p - Vec2::new(x, y), Vec2::new(w, h) * 0.5, r)
+        });
+    };
+    let rim = 0x532C1C;
+    shape(48., 17., 34., 29., 12., rim);
+    shape(48., 17., 25., 19., 8., 0xBC692F);
+    shape(48., 19., 16., 12., 5., 0x532C1C);
+    for x in [15., 81.] {
+        shape(x, 63., 22., 37., 8., rim);
+        shape(x, 62., 14., 27., 5., 0xA45424);
+    }
+    shape(48., 54., 68., 78., 21., rim);
+    shape(48., 54., 59., 69., 17., 0x99451D);
+    shape(48., 50., 56., 60., 15., 0xBA6028);
+    shape(48., 39., 67., 42., 16., rim);
+    shape(48., 37., 59., 34., 13., 0xD7803A);
+    shape(48., 29., 39., 6., 3., 0xEEA453);
+    shape(48., 58., 18., 30., 6., rim);
+    shape(48., 58., 10., 22., 4., 0x864221);
+    shape(48., 58., 22., 17., 4., rim);
+    shape(48., 57., 14., 9., 2., 0xFFD06D);
+    art.into_image()
+}
+
+// A single rounded leather roll. The player covers the edge nearest the body.
+fn worn_backpack_image() -> Image {
+    let mut art = Canvas::new(96);
+    let half = Vec2::new(44., 27.);
+    let center = Vec2::splat(48.);
+    let leather = |p: Vec2| sd_round_box(p - center, half - Vec2::splat(4.), 11.);
+    art.paint(rgb(0x592D19, 1.), |p| sd_round_box(p - center, half, 15.));
+    art.paint(rgb(0xA95423, 1.), leather);
+    art.paint(rgb(0xBE662D, 1.), |p| {
+        sd_round_box(p - center + Vec2::Y * 3., half - Vec2::new(8., 9.), 9.)
+    });
+    art.paint(rgb(0x88401E, 1.), |p| {
+        leather(p).max(((p.x - center.x).abs() - 25.).abs() - 4.)
+    });
+    art.into_image()
+}
+
 fn make_sword_image(tier: usize, icon: bool) -> Image {
     let mut art = Canvas::new(96);
     let pivot = if icon {
@@ -964,6 +1011,8 @@ pub(crate) fn setup_shared(
         raw_meat: images.add(make_meat_icon(false)),
         cooked_meat: images.add(make_meat_icon(true)),
         bag: images.add(crate::bags::image()),
+        backpack: images.add(backpack_icon()),
+        worn_backpack: images.add(worn_backpack_image()),
         web: images.add(crate::spiders::web_image()),
         wolf_fur: images.add(make_fur_icon()),
         workbench: images.add(make_workbench_image()),

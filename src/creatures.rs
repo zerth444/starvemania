@@ -28,8 +28,8 @@ const POUNCE_LAYER_OFFSET: f32 = 0.020;
 const BITE_INTERVAL: f32 = 2.0;
 const NOTICE_RADIUS: f32 = 320.0;
 const WANDER_RADIUS: f32 = 175.0;
-const WOLF_COUNT: usize = 11;
-const SPIDER_COUNT: usize = 8;
+const WOLF_COUNT: usize = 10;
+const SPIDER_COUNT: usize = 7;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Species {
@@ -547,7 +547,7 @@ pub(crate) fn populate_creatures(
     art: Res<CreatureArt>,
     recording: Option<Res<crate::recording::DuskRecording>>,
 ) {
-    if recording.as_ref().is_some_and(|r| r.wolf_demo()) {
+    if recording.as_ref().is_some_and(|r| r.skip_random_mobs()) {
         return;
     }
     let player_pos = player.translation.truncate();

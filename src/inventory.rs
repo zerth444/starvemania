@@ -3,6 +3,7 @@ use bevy::prelude::*;
 use crate::world::ResourceKind;
 
 pub(crate) const HOTBAR_SLOTS: usize = 8;
+pub(crate) const MAX_SLOTS: usize = HOTBAR_SLOTS + 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ItemKind {
@@ -78,9 +79,9 @@ pub(crate) struct Stack {
 }
 
 /// Хотбар: каждый слот либо пуст, либо содержит стопку одного типа.
-#[derive(Resource, Default, Clone)]
+#[derive(Resource, Clone)]
 pub(crate) struct Inventory {
-    pub(crate) slots: [Option<Stack>; HOTBAR_SLOTS],
+    pub(crate) slots: Vec<Option<Stack>>,
     // Only populated when loading a ten-slot save. Never accepts new loot.
     pub(crate) legacy: [Option<Stack>; 2],
 }
@@ -91,7 +92,25 @@ pub(crate) fn restore_old_slots(mut inventory: ResMut<Inventory>) {
     }
 }
 
+impl Default for Inventory {
+    fn default() -> Self {
+        Self {
+            slots: vec![None; HOTBAR_SLOTS],
+            legacy: [None; 2],
+        }
+    }
+}
+
 impl Inventory {
+    pub(crate) fn has_backpack(&self) -> bool {
+        self.slots.len() == MAX_SLOTS
+    }
+
+    pub(crate) fn equip_backpack(&mut self) {
+        self.slots.resize(MAX_SLOTS, None);
+        self.restore_legacy();
+    }
+
     pub(crate) fn restore_legacy(&mut self) {
         for (i, pending) in self.legacy.into_iter().enumerate() {
             if let Some(stack) = pending {
@@ -166,7 +185,7 @@ impl Inventory {
 
     /// Перенос между слотами: пустой — перемещает, тот же тип — сливает, иначе меняет местами.
     pub(crate) fn move_slot(&mut self, from: usize, to: usize) {
-        if from == to || from >= HOTBAR_SLOTS || to >= HOTBAR_SLOTS {
+        if from == to || from >= self.slots.len() || to >= self.slots.len() {
             return;
         }
         match (self.slots[from], self.slots[to]) {

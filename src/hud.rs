@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use bevy::text::{Font, FontSize, FontSource};
 
 use crate::campfire::PlacementPreview;
-use crate::inventory::{Inventory, ItemKind, HOTBAR_SLOTS};
+use crate::inventory::{Inventory, ItemKind, HOTBAR_SLOTS, MAX_SLOTS};
 use crate::survival::{RunEnded, StatKind, Stats};
 use crate::visuals::{
     Hud, Shared, StatArt, COL_BODY, STAT_BAR_H, STAT_BAR_W, STAT_FILL_H, STAT_FILL_LEFT,
@@ -22,8 +22,9 @@ const NOTICE_OUT: f32 = 0.45; // исчезновение, сек
 
 const SLOT_SIZE: f32 = 64.0;
 const SLOT_GAP: f32 = 4.0;
-pub(crate) const HOTBAR_WIDTH: f32 =
-    HOTBAR_SLOTS as f32 * SLOT_SIZE + (HOTBAR_SLOTS as f32 - 1.0) * SLOT_GAP;
+pub(crate) fn hotbar_width(slots: usize) -> f32 {
+    slots as f32 * (SLOT_SIZE + SLOT_GAP) - SLOT_GAP
+}
 pub(crate) const HOTBAR_TOP: f32 = SLOT_SIZE + 8.0;
 
 // Шкалы выживания над хотбаром
@@ -61,6 +62,9 @@ pub(crate) struct Slot(usize);
 pub(crate) struct SlotIcon(usize);
 #[derive(Component)]
 pub(crate) struct SlotCount(usize);
+#[derive(Component)]
+pub(crate) struct StatPart(StatKind);
+
 #[derive(Component)]
 pub(crate) struct StatFill {
     kind: StatKind,
@@ -175,7 +179,8 @@ impl Default for SelectedSlot {
 
 impl SelectedSlot {
     fn can_select(index: usize, inventory: &Inventory) -> bool {
-        !inventory.slots[index].is_some_and(|stack| stack.kind.is_material())
+        index < inventory.slots.len()
+            && !inventory.slots[index].is_some_and(|stack| stack.kind.is_material())
     }
 
     fn select(&mut self, index: usize, inventory: &Inventory) {
@@ -324,6 +329,7 @@ fn spawn_stat_bar(row: &mut ChildSpawnerCommands<'_>, kind: StatKind, hud: &Hud)
                 height: px(STAT_BAR_H),
                 ..default()
             },
+            StatPart(kind),
             ImageNode::new(art.track.clone()).with_mode(NodeImageMode::Stretch),
             Pickable::IGNORE,
         ));
@@ -348,6 +354,7 @@ fn spawn_stat_bar(row: &mut ChildSpawnerCommands<'_>, kind: StatKind, hud: &Hud)
                     height: px(STAT_FILL_H),
                     ..default()
                 },
+                StatPart(kind),
                 ImageNode::new(art.fill.clone()).with_mode(NodeImageMode::Stretch),
                 Pickable::IGNORE,
             ));
@@ -363,6 +370,7 @@ fn spawn_stat_bar(row: &mut ChildSpawnerCommands<'_>, kind: StatKind, hud: &Hud)
                 height: px(STAT_ICON_SIZE),
                 ..default()
             },
+            StatPart(kind),
             ImageNode::new(art.icon.clone()),
             Pickable::IGNORE,
         ));
@@ -377,6 +385,7 @@ fn spawn_stat_bar(row: &mut ChildSpawnerCommands<'_>, kind: StatKind, hud: &Hud)
                 height: px(16),
                 ..default()
             },
+            StatPart(kind),
             ImageNode::new(art.glyph.clone()),
             Pickable::IGNORE,
         ));
@@ -479,13 +488,17 @@ pub(crate) fn setup_ui(mut commands: Commands, hud: Res<Hud>) {
             Pickable::IGNORE,
         ))
         .with_children(|row| {
-            for i in 0..HOTBAR_SLOTS {
-                let key = (i + 1).to_string();
+            for i in 0..MAX_SLOTS {
                 let selected = i == 0;
 
                 row.spawn((
                     Slot(i),
                     Node {
+                        display: if i < HOTBAR_SLOTS {
+                            Display::Flex
+                        } else {
+                            Display::None
+                        },
                         width: px(SLOT_SIZE),
                         height: px(SLOT_SIZE),
                         border: UiRect::all(px(1)),
@@ -515,22 +528,41 @@ pub(crate) fn setup_ui(mut commands: Commands, hud: Res<Hud>) {
                         Pickable::IGNORE,
                     ));
                     // номер слота — сверху слева
-                    slot.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            top: px(1),
-                            left: px(6),
-                            ..default()
-                        },
-                        Text::new(key),
-                        TextFont {
-                            font: FontSource::Handle(hud.font.clone()),
-                            font_size: FontSize::Px(13.0),
-                            ..default()
-                        },
-                        TextColor(SLOT_INDEX),
-                        Pickable::IGNORE,
-                    ));
+                    // The HUD font lacks '='. Draw both punctuation keys as short strokes.
+                    if i >= 10 {
+                        for line in 0..(i - 9) {
+                            slot.spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    top: px(if i == 10 { 8 } else { 6 + 4 * line as i32 }),
+                                    left: px(6),
+                                    width: px(7),
+                                    height: px(2),
+                                    border_radius: BorderRadius::all(px(1)),
+                                    ..default()
+                                },
+                                BackgroundColor(SLOT_INDEX),
+                                Pickable::IGNORE,
+                            ));
+                        }
+                    } else {
+                        slot.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                top: px(1),
+                                left: px(6),
+                                ..default()
+                            },
+                            Text::new(((i + 1) % 10).to_string()),
+                            TextFont {
+                                font: FontSource::Handle(hud.font.clone()),
+                                font_size: FontSize::Px(13.0),
+                                ..default()
+                            },
+                            TextColor(SLOT_INDEX),
+                            Pickable::IGNORE,
+                        ));
+                    }
                     // количество — снизу справа
                     count_text(slot, i, &hud.font);
                 });
@@ -562,6 +594,9 @@ fn on_slot_click(
         return;
     }
     if let Ok(slot) = slots.get(ev.entity) {
+        if slot.0 >= inv.slots.len() {
+            return;
+        }
         if let Some(food) = inv.slots[slot.0]
             .map(|stack| stack.kind)
             .filter(|kind| kind.hunger_restore().is_some())
@@ -590,6 +625,9 @@ fn on_slot_drag_start(
         return;
     }
     if let Ok(slot) = slots.get(ev.entity) {
+        if slot.0 >= inv.slots.len() {
+            return;
+        }
         if let Some(stack) = inv.slots[slot.0] {
             drag.from = Some(slot.0);
             drag.kind = Some(stack.kind);
@@ -623,12 +661,18 @@ fn on_slot_drag_end(
         return;
     };
     if *state.get() != GameState::Playing
-        || cursor_over_hotbar(&window)
+        || cursor_over_hotbar(&window, &inv)
         || crafting.blocks_attack(&window, &inv, &settings)
     {
         return;
     }
-    let Some(stack) = inv.slots[index].filter(|s| Some(s.kind) == kind) else {
+    let Some(stack) = inv
+        .slots
+        .get(index)
+        .copied()
+        .flatten()
+        .filter(|s| Some(s.kind) == kind)
+    else {
         return;
     };
     let origin = player.translation.truncate();
@@ -675,7 +719,7 @@ fn on_slot_drop(
     }
     if let (Ok(to), Ok(from)) = (slots.get(ev.entity), slots.get(ev.dropped)) {
         // Bevy sends DragDrop before DragEnd. A slot drop consumes the drag.
-        if drag.from != Some(from.0) {
+        if drag.from != Some(from.0) || from.0 >= inv.slots.len() || to.0 >= inv.slots.len() {
             return;
         }
         *drag = DragState::default();
@@ -706,7 +750,7 @@ pub(crate) fn drag_ghost(
     ghost: Single<(&mut Node, &mut ImageNode, &mut Visibility), With<DragGhost>>,
 ) {
     let (mut node, mut img, mut vis) = ghost.into_inner();
-    let stack = drag.from.and_then(|i| inv.slots[i]);
+    let stack = drag.from.and_then(|i| inv.slots.get(i).copied().flatten());
     match (stack, window.cursor_position()) {
         (Some(st), Some(c)) => {
             node.left = px(c.x - 24.0);
@@ -727,6 +771,7 @@ pub(crate) fn select_slot(
     mut commands: Commands,
     previews: Query<(), With<PlacementPreview>>,
 ) {
+    let count = inventory.slots.len();
     let previous = sel.active;
     // колесо мыши: вверх — предыдущий слот, вниз — следующий (по кругу); с Ctrl колесо — это зум
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
@@ -735,17 +780,17 @@ pub(crate) fn select_slot(
             continue;
         }
         if ev.y != 0.0 {
-            let step = if ev.y > 0.0 { HOTBAR_SLOTS - 1 } else { 1 };
-            let first = sel.active.map_or(0, |index| (index + step) % HOTBAR_SLOTS);
-            if let Some(index) = (0..HOTBAR_SLOTS)
-                .map(|offset| (first + offset * step) % HOTBAR_SLOTS)
+            let step = if ev.y > 0.0 { count - 1 } else { 1 };
+            let first = sel.active.map_or(0, |index| (index + step) % count);
+            if let Some(index) = (0..count)
+                .map(|offset| (first + offset * step) % count)
                 .find(|&index| SelectedSlot::can_select(index, &inventory))
             {
                 sel.select(index, &inventory);
             }
         }
     }
-    const SLOT_KEYS: [KeyCode; HOTBAR_SLOTS] = [
+    const SLOT_KEYS: [KeyCode; MAX_SLOTS] = [
         KeyCode::Digit1,
         KeyCode::Digit2,
         KeyCode::Digit3,
@@ -754,8 +799,12 @@ pub(crate) fn select_slot(
         KeyCode::Digit6,
         KeyCode::Digit7,
         KeyCode::Digit8,
+        KeyCode::Digit9,
+        KeyCode::Digit0,
+        KeyCode::Minus,
+        KeyCode::Equal,
     ];
-    for (i, k) in SLOT_KEYS.iter().enumerate() {
+    for (i, k) in SLOT_KEYS.iter().take(count).enumerate() {
         if keys.just_pressed(*k) {
             sel.select(i, &inventory);
         }
@@ -771,12 +820,17 @@ pub(crate) fn select_slot(
 pub(crate) fn update_slot_highlight(
     sel: Res<SelectedSlot>,
     inventory: Res<Inventory>,
-    mut slots: Query<(&Slot, &mut BackgroundColor, &mut BorderColor)>,
+    mut slots: Query<(&Slot, &mut Node, &mut BackgroundColor, &mut BorderColor)>,
 ) {
     if !sel.is_changed() && !inventory.is_changed() {
         return;
     }
-    for (slot, mut bg, mut border) in &mut slots {
+    for (slot, mut node, mut bg, mut border) in &mut slots {
+        node.display = if slot.0 < inventory.slots.len() {
+            Display::Flex
+        } else {
+            Display::None
+        };
         let on = sel.active == Some(slot.0) && SelectedSlot::can_select(slot.0, &inventory);
         bg.0 = if on { SLOT_BG_SEL } else { SLOT_BG };
         *border = BorderColor::all(if on { SLOT_EDGE_SEL } else { SLOT_EDGE });
@@ -798,12 +852,12 @@ pub(crate) fn reset_drag(
 }
 
 /// Курсор над нижним HUD (хотбар и шкалы) — клики там не должны бить.
-pub(crate) fn cursor_over_hotbar(window: &Window) -> bool {
+pub(crate) fn cursor_over_hotbar(window: &Window, inventory: &Inventory) -> bool {
     let Some(c) = window.cursor_position() else {
         return false;
     };
     let width = if c.y >= window.height() - HOTBAR_TOP {
-        HOTBAR_WIDTH
+        hotbar_width(inventory.slots.len())
     } else {
         STATS_TOTAL_WIDTH
     };
@@ -862,13 +916,28 @@ pub(crate) fn update_notice(
     txt_col.0 = Color::srgba(1.0, 1.0, 1.0, alpha);
 }
 
+fn warning_alpha(value: f32, seconds: f32) -> f32 {
+    if value > 20. {
+        return 1.;
+    }
+    let pulse = 0.5 - 0.5 * (seconds * std::f32::consts::TAU / 1.35).cos();
+    1. - pulse * 0.36
+}
+
 pub(crate) fn update_stat_bars(
     time: Res<Time>,
     stats: Res<Stats>,
     mut fills: Query<(&mut StatFill, &mut Node)>,
+    mut parts: Query<(&StatPart, &mut ImageNode)>,
     shared: Res<Shared>,
     mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
+    for (part, mut image) in &mut parts {
+        let alpha = warning_alpha(stats.get(part.0), time.elapsed_secs());
+        if image.color.alpha() != alpha {
+            image.color.set_alpha(alpha);
+        }
+    }
     for (mut fill, mut node) in &mut fills {
         let value = stats.get(fill.kind);
         let width = percent(fill.advance(value, time.delta_secs()));
@@ -1151,6 +1220,15 @@ mod tests {
     }
 
     #[test]
+    fn low_stats_pulse_gently_even_when_empty() {
+        for v in [0., 10., 20.] {
+            assert_eq!(warning_alpha(v, 0.), 1.);
+            assert!((0.6..0.7).contains(&warning_alpha(v, 0.675)));
+        }
+        assert_eq!(warning_alpha(21., 0.675), 1.);
+    }
+
+    #[test]
     fn bars_glide_to_a_visible_step_and_hold_between_steps() {
         let mut fill = StatFill::new(StatKind::Thirst);
         assert_eq!(fill.advance(98.0, 1.0), 100.0);
@@ -1176,7 +1254,7 @@ pub(crate) fn update_ui(
         return;
     }
     for (icon, mut img, mut vis) in &mut icons {
-        match inv.slots[icon.0] {
+        match inv.slots.get(icon.0).copied().flatten() {
             Some(st) => {
                 img.image = icon_for(&hud, st.kind);
                 let a = if drag.from == Some(icon.0) { 0.35 } else { 1.0 };
@@ -1187,7 +1265,7 @@ pub(crate) fn update_ui(
         }
     }
     for (cnt, mut text) in &mut counts {
-        **text = match inv.slots[cnt.0] {
+        **text = match inv.slots.get(cnt.0).copied().flatten() {
             Some(st) if st.kind.stackable() => format!("x{}", st.n),
             _ => String::new(),
         };

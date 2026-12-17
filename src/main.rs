@@ -188,7 +188,7 @@ fn main() {
                     .chain(),
                 place_structure,
                 update_berry_bushes,
-                animate_hands,
+                (animate_hands, player::update_backpack).chain(),
                 (resource_feedback, bags::feedback).chain(),
                 y_sort,
                 camera_follow,

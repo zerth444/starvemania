@@ -5,7 +5,7 @@ use std::io::{self, Write};
 
 use crate::bags::Bag;
 use crate::daylight::WorldClock;
-use crate::inventory::{Inventory, ItemKind, Stack, HOTBAR_SLOTS};
+use crate::inventory::{Inventory, ItemKind, Stack};
 use crate::survival::{Stats, MAX_STAT};
 use crate::world::{ResourceKind, WORLD_HALF};
 
@@ -211,6 +211,9 @@ fn format_save(inv: &Inventory, pos: Vec2, stats: &Stats, clock: WorldClock) -> 
         "x={:.1}\ny={:.1}\nhealth={:.1}\nhunger={:.1}\ncold={:.1}\nthirst={:.1}\nworld_time={}\nsince_damage={}\n",
         pos.x, pos.y, stats.health, stats.hunger, stats.cold, stats.thirst, clock.saved_time(), stats.since_damage
     );
+    if inv.has_backpack() {
+        out.push_str("backpack=1\n");
+    }
     for (i, slot) in inv.slots.iter().chain(&inv.legacy).enumerate() {
         if let Some(st) = slot {
             out.push_str(&format!("slot{}={}:{}\n", i, kind_name(st.kind), st.n));
@@ -221,6 +224,9 @@ fn format_save(inv: &Inventory, pos: Vec2, stats: &Stats, clock: WorldClock) -> 
 
 fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats, WorldClock)> {
     let mut inv = Inventory::default();
+    if text.lines().any(|line| line.trim() == "backpack=1") {
+        inv.equip_backpack();
+    }
     let mut stats = Stats::default();
     let mut clock = WorldClock::default();
     let (mut x, mut y) = (0.0f32, 0.0f32);
@@ -256,8 +262,9 @@ fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats, WorldClock)> {
                 let idx: usize = k[4..].parse().ok()?;
                 let (name, n) = v.split_once(':')?;
                 if let (Some(kind), Ok(n)) = (kind_from(name), n.parse::<u32>()) {
-                    if idx >= HOTBAR_SLOTS && n > 0 {
-                        if let Some(slot) = inv.legacy.get_mut(idx - HOTBAR_SLOTS) {
+                    if idx >= inv.slots.len() && n > 0 {
+                        let offset = idx - inv.slots.len();
+                        if let Some(slot) = inv.legacy.get_mut(offset) {
                             *slot = Some(Stack {
                                 kind,
                                 n: if kind.stackable() { n } else { 1 },
@@ -286,6 +293,17 @@ fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats, WorldClock)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backpack_and_last_slot_survive_load() {
+        let mut inv = Inventory::default();
+        inv.equip_backpack();
+        inv.add(ItemKind::GoldenSword, 1);
+        inv.move_slot(0, 11);
+        let text = format_save(&inv, Vec2::ZERO, &Stats::default(), WorldClock::default());
+        let (loaded, _, _, _) = parse_save(&text).unwrap();
+        assert!(loaded.has_backpack() && inv.slots == loaded.slots);
+    }
 
     #[test]
     fn legacy_inventory_recovers_items_as_space_opens() {

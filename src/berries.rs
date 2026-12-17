@@ -96,10 +96,13 @@ mod tests {
                 .count()
         };
         let mut inventory = Inventory {
-            slots: [Some(Stack {
-                kind: ResourceKind::Tree.into(),
-                n: 1,
-            }); HOTBAR_SLOTS],
+            slots: vec![
+                Some(Stack {
+                    kind: ResourceKind::Tree.into(),
+                    n: 1,
+                });
+                HOTBAR_SLOTS
+            ],
             ..default()
         };
         assert!(!world

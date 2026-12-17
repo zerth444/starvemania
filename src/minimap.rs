@@ -4,7 +4,8 @@ use bevy::ui::VisualBox;
 use bevy::window::PrimaryWindow;
 
 use crate::daylight::{ambient_tint, WorldClock};
-use crate::hud::{HOTBAR_WIDTH, STATS_TOP, STATS_TOTAL_WIDTH};
+use crate::hud::{hotbar_width, STATS_TOP, STATS_TOTAL_WIDTH};
+use crate::inventory::Inventory;
 use crate::lakes::Lakes;
 use crate::player::Player;
 use crate::visuals::{rgb, sd_poly, sd_round_box, sd_triangle, Canvas};
@@ -42,9 +43,9 @@ fn map_position(world: Vec2) -> Vec2 {
     Vec2::new(world.x, -world.y) / (WORLD_HALF * 2.0) + Vec2::splat(0.5)
 }
 
-fn map_box(view: Vec2) -> (f32, f32) {
+fn map_box(view: Vec2, slots: usize) -> (f32, f32) {
     // Keep the illustrated map readable: move above the bars before shrinking further.
-    let side = (view.x - HOTBAR_WIDTH.max(STATS_TOTAL_WIDTH)) * 0.5 - SCREEN_MARGIN - 8.0;
+    let side = (view.x - hotbar_width(slots).max(STATS_TOTAL_WIDTH)) * 0.5 - SCREEN_MARGIN - 8.0;
     let (preferred, bottom) = if side >= COMPACT_WIDTH {
         (MAP_WIDTH.min(side), SCREEN_MARGIN)
     } else {
@@ -307,6 +308,7 @@ fn map_lighting(ambient: Color) -> (Color, Color, Color) {
 }
 
 pub(crate) fn update_minimap(
+    inventory: Res<Inventory>,
     state: Res<State<GameState>>,
     clock: Res<WorldClock>,
     window: Single<&Window, With<PrimaryWindow>>,
@@ -316,7 +318,10 @@ pub(crate) fn update_minimap(
     shade: Single<&mut BackgroundColor, With<MinimapShade>>,
 ) {
     let (mut panel, mut visibility, mut art, mut frame) = panel.into_inner();
-    let (width, bottom) = map_box(Vec2::new(window.width(), window.height()));
+    let (width, bottom) = map_box(
+        Vec2::new(window.width(), window.height()),
+        inventory.slots.len(),
+    );
     if *state.get() != GameState::Playing || width < MIN_VISIBLE_WIDTH {
         visibility.set_if_neq(Visibility::Hidden);
         return;
@@ -355,18 +360,19 @@ mod tests {
 
     #[test]
     fn layout_keeps_the_map_square_and_clear_of_the_lower_hud() {
-        let (regular, bottom) = map_box(Vec2::new(1280.0, 720.0));
+        let slots = crate::inventory::HOTBAR_SLOTS;
+        let (regular, bottom) = map_box(Vec2::new(1280.0, 720.0), slots);
         assert_eq!((regular, bottom), (MAP_WIDTH, SCREEN_MARGIN));
-        let mid_width = HOTBAR_WIDTH.max(STATS_TOTAL_WIDTH) + 2.0 * (SCREEN_MARGIN + 208.0);
-        let (mid, mid_bottom) = map_box(Vec2::new(mid_width, 630.0));
+        let mid_width = hotbar_width(slots).max(STATS_TOTAL_WIDTH) + 2.0 * (SCREEN_MARGIN + 208.0);
+        let (mid, mid_bottom) = map_box(Vec2::new(mid_width, 630.0), slots);
         assert!((COMPACT_WIDTH..MAP_WIDTH).contains(&mid));
         assert_eq!(mid_bottom, SCREEN_MARGIN);
-        let (narrow, narrow_bottom) = map_box(Vec2::new(800.0, 600.0));
+        let (narrow, narrow_bottom) = map_box(Vec2::new(800.0, 600.0), slots);
         assert_eq!((narrow, narrow_bottom), (COMPACT_WIDTH, STATS_TOP + 12.0));
-        let (short, short_bottom) = map_box(Vec2::new(640.0, 360.0));
+        let (short, short_bottom) = map_box(Vec2::new(640.0, 360.0), slots);
         assert!((MIN_VISIBLE_WIDTH..COMPACT_WIDTH).contains(&short));
         assert_eq!(short_bottom, narrow_bottom);
-        assert!(map_box(Vec2::new(400.0, 200.0)).0 < MIN_VISIBLE_WIDTH);
+        assert!(map_box(Vec2::new(400.0, 200.0), slots).0 < MIN_VISIBLE_WIDTH);
     }
 
     #[test]
@@ -374,6 +380,7 @@ mod tests {
         let mut world = World::new();
         world.init_resource::<Assets<Image>>();
         world.init_resource::<WorldClock>();
+        world.init_resource::<Inventory>();
         world.insert_resource(Lakes(generate_lakes(&mut Rng(crate::WORLD_SEED))));
         world.insert_resource(State::new(GameState::MainMenu));
         let window = world

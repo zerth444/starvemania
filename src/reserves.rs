@@ -18,7 +18,7 @@ impl Reserves {
         kind: ResourceKind,
         requested: u32,
         inventory: &mut Inventory,
-    ) -> Result<u32, ()> {
+    ) -> Result<(u32, bool), ()> {
         let capacity = match kind {
             ResourceKind::Tree => 60,
             ResourceKind::Rock => 30,
@@ -36,7 +36,7 @@ impl Reserves {
             }
             self.missing.insert(key, deficit + unit * amount);
         }
-        Ok(amount)
+        Ok((amount, amount == available))
     }
 
     fn replenish(&mut self, dt: Duration) {
@@ -83,20 +83,23 @@ mod tests {
             let mut stocks = Reserves::default();
             let mut inv = Inventory::default();
             let p = Vec2::new(-22.5, 31.);
-            assert_eq!(stocks.harvest(p, kind, 100, &mut inv), Ok(max));
-            assert_eq!(stocks.harvest(p, kind, hit, &mut inv), Ok(0));
-            assert_eq!(stocks.harvest(p + Vec2::X, kind, hit, &mut inv), Ok(hit));
+            assert_eq!(stocks.harvest(p, kind, 100, &mut inv), Ok((max, true)));
+            assert_eq!(stocks.harvest(p, kind, hit, &mut inv), Ok((0, true)));
+            assert_eq!(
+                stocks.harvest(p + Vec2::X, kind, hit, &mut inv),
+                Ok((hit, false))
+            );
             stocks.replenish(Duration::from_secs(seconds - 1));
             let mut data = String::new();
             stocks.write_save(&mut data);
             let mut stocks = Reserves::load(&data);
-            assert_eq!(stocks.harvest(p, kind, hit, &mut inv), Ok(0));
+            assert_eq!(stocks.harvest(p, kind, hit, &mut inv), Ok((0, true)));
             stocks.replenish(Duration::from_secs(1));
-            assert_eq!(stocks.harvest(p, kind, hit, &mut inv), Ok(1));
-            assert_eq!(stocks.harvest(p, kind, hit, &mut inv), Ok(0));
+            assert_eq!(stocks.harvest(p, kind, hit, &mut inv), Ok((1, true)));
+            assert_eq!(stocks.harvest(p, kind, hit, &mut inv), Ok((0, true)));
             stocks.replenish(REFILL);
             assert!(stocks.missing.is_empty());
-            assert_eq!(stocks.harvest(p, kind, 100, &mut inv), Ok(max));
+            assert_eq!(stocks.harvest(p, kind, 100, &mut inv), Ok((max, true)));
         }
     }
 }

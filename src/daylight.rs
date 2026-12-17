@@ -159,7 +159,22 @@ impl WorldClock {
 #[derive(Component)]
 pub(crate) struct AmbientTint;
 
-pub(crate) fn setup_daylight(mut commands: Commands) {
+const MASK_W: usize = 256;
+const MASK_H: usize = 144;
+
+pub(crate) fn setup_daylight(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    let mask = Image::new_fill(
+        Extent3d {
+            width: MASK_W as u32,
+            height: MASK_H as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        &[255; 4],
+        TextureFormat::Rgba8UnormSrgb,
+        default(),
+    );
     commands.spawn((
         AmbientTint,
         Node {
@@ -170,26 +185,80 @@ pub(crate) fn setup_daylight(mut commands: Commands) {
             height: percent(100),
             ..default()
         },
-        BackgroundColor(Color::NONE),
+        ImageNode::new(images.add(mask)).with_mode(NodeImageMode::Stretch),
         GlobalZIndex(-20),
         Visibility::Hidden,
         Pickable::IGNORE,
     ));
 }
 
+// The mask multiplies the night tint. Overlapping fires use the brightest
+// contribution, so the center stays clear without bleaching the ground.
+fn clear_light(data: &mut [u8], center: Vec2, radius: Vec2) {
+    let lo = (center - radius).floor().max(Vec2::ZERO).as_uvec2();
+    let hi = (center + radius)
+        .ceil()
+        .min(Vec2::new(MASK_W as f32, MASK_H as f32))
+        .as_uvec2();
+    for y in lo.y..hi.y {
+        for x in lo.x..hi.x {
+            let d = ((Vec2::new(x as f32 + 0.5, y as f32 + 0.5) - center) / radius).length();
+            let t = ((d - 0.18) / 0.82).clamp(0., 1.);
+            let alpha = &mut data[4 * (y as usize * MASK_W + x as usize) + 3];
+            *alpha = (*alpha).min((255. * t * t * (3. - 2. * t)) as u8);
+        }
+    }
+}
+
 pub(crate) fn update_daylight(
     clock: Res<WorldClock>,
     state: Res<State<GameState>>,
-    mut overlay: Single<(&mut BackgroundColor, &mut Visibility), With<AmbientTint>>,
+    mut overlay: Single<(&mut ImageNode, &mut Visibility), With<AmbientTint>>,
+    camera: Single<(&Transform, &Projection), With<Camera2d>>,
+    window: Single<&Window>,
+    fires: Query<&Transform, With<crate::campfire::Campfire>>,
+    mut images: ResMut<Assets<Image>>,
+    mut previous: Local<Vec<(Vec2, Vec2)>>,
 ) {
     let (tint, visible) = &mut *overlay;
     let darkness = clock.darkness();
-    visible.set_if_neq(if darkness > 0.0 && *state.get() != GameState::MainMenu {
-        Visibility::Visible
-    } else {
-        Visibility::Hidden
-    });
-    tint.set_if_neq(BackgroundColor(ambient_tint(darkness)));
+    if darkness <= 0. || *state.get() == GameState::MainMenu {
+        visible.set_if_neq(Visibility::Hidden);
+        return;
+    }
+    visible.set_if_neq(Visibility::Visible);
+    let color = ambient_tint(darkness);
+    if tint.color != color {
+        tint.color = color;
+    }
+    let (tf, projection) = *camera;
+    let Projection::Orthographic(projection) = projection else {
+        return;
+    };
+    let size = Vec2::new(MASK_W as f32, MASK_H as f32);
+    let scale = size / (window.size().max(Vec2::ONE) * projection.scale);
+    let radius = scale * crate::campfire::HEAT_RADIUS;
+    let mut lights = Vec::new();
+    for fire in &fires {
+        let center = (fire.translation - tf.translation).truncate() * Vec2::new(1., -1.) * scale
+            + size * 0.5;
+        if (center + radius).min_element() > 0. && (size - center + radius).min_element() > 0. {
+            lights.push((center, radius));
+        }
+    }
+    if *previous == lights {
+        return;
+    }
+    if let Some(mut image) = images.get_mut(&tint.image) {
+        let Some(data) = image.data.as_mut() else {
+            return;
+        };
+        data.fill(255);
+        for &(center, radius) in &lights {
+            clear_light(data, center, radius);
+        }
+        *previous = lights;
+    }
 }
 
 pub(crate) fn ambient_tint(darkness: f32) -> Color {
@@ -206,6 +275,18 @@ pub(crate) fn ambient_tint(darkness: f32) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn night_mask_keeps_flame_bright_and_fades_to_full_night() {
+        let mut data = vec![255; MASK_W * MASK_H * 4];
+        clear_light(&mut data, Vec2::splat(0.5), Vec2::splat(50.));
+        assert_eq!(data[3], 0);
+        assert!((1..255).contains(&data[25 * 4 + 3]));
+        assert_eq!(data[50 * 4 + 3], 255);
+        clear_light(&mut data, Vec2::new(25.5, 0.5), Vec2::splat(50.));
+        assert_eq!(data[3], 0);
+        assert_eq!(data[25 * 4 + 3], 0);
+    }
 
     #[test]
     fn daylight_dusk_night_and_dawn_follow_in_order() {

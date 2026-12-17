@@ -203,8 +203,8 @@ pub(crate) fn setup_overlay(mut commands: Commands, hud: Res<Hud>) {
     ));
 }
 
-/// Работает во всех состояниях (меню, игра), чтобы счётчик был виден всегда.
 pub(crate) fn update_overlay(
+    state: Res<State<GameState>>,
     time: Res<Time<Real>>,
     settings: Res<Settings>,
     mut stats: ResMut<FrameStats>,
@@ -212,6 +212,12 @@ pub(crate) fn update_overlay(
     camera: Query<&Projection, With<Camera2d>>,
     mut overlay: Query<(&mut Text, &mut Visibility), With<InfoOverlay>>,
 ) {
+    if *state.get() != GameState::Playing {
+        if let Ok((_, mut vis)) = overlay.single_mut() {
+            vis.set_if_neq(Visibility::Hidden);
+        }
+        return;
+    }
     stats.acc += time.delta_secs();
     stats.frames += 1;
     if stats.acc >= OVERLAY_REFRESH {
@@ -640,5 +646,39 @@ pub(crate) fn refresh_sliders(
     }
     for mut node in &mut thumbs {
         node.left = px(thumb_left(&settings));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_only_appears_in_gameplay() {
+        let mut world = World::new();
+        world.insert_resource(Settings {
+            show_fps: true,
+            ..default()
+        });
+        world.init_resource::<Time<Real>>();
+        world.init_resource::<FrameStats>();
+        let id = world
+            .spawn((InfoOverlay, Text::default(), Visibility::Hidden))
+            .id();
+        for state in [
+            GameState::MainMenu,
+            GameState::Playing,
+            GameState::Menu,
+            GameState::Settings,
+            GameState::Playing,
+            GameState::MainMenu,
+        ] {
+            world.insert_resource(State::new(state));
+            world.run_system_cached(update_overlay).unwrap();
+            assert_eq!(
+                *world.get::<Visibility>(id).unwrap() == Visibility::Visible,
+                state == GameState::Playing
+            );
+        }
     }
 }

@@ -17,12 +17,12 @@ use bevy::{
 
 use crate::{
     camera::setup_camera,
+    creatures::{spawn_wolf, Creature, CreatureArt, CREATURE_RADIUS},
     daylight::{DayPhase, WorldClock},
     inventory::{Inventory, ItemKind},
     lakes::Lakes,
     player::Player,
     survival::Stats,
-    creatures::{spawn_wolf, Creature, CreatureArt, CREATURE_RADIUS},
     world::Collider,
     GameState,
 };
@@ -42,12 +42,14 @@ pub(crate) struct DuskRecording {
     size: UVec2,
     tick: u32,
     wolf_demo: bool,
+    backpack_demo: bool,
+    camp_demo: bool,
     closest_wolf: f32,
 }
 
 impl DuskRecording {
-    pub(crate) fn wolf_demo(&self) -> bool {
-        self.wolf_demo
+    pub(crate) fn skip_random_mobs(&self) -> bool {
+        self.wolf_demo || self.backpack_demo || self.camp_demo
     }
 }
 
@@ -69,6 +71,8 @@ pub(crate) fn setup(app: &mut App, directory: PathBuf, size: UVec2) {
         size,
         tick: 0,
         wolf_demo: std::env::var("STARVEMANIA_RECORD_PHASE").as_deref() == Ok("wolf"),
+        backpack_demo: std::env::var("STARVEMANIA_RECORD_PHASE").as_deref() == Ok("backpack"),
+        camp_demo: std::env::var("STARVEMANIA_RECORD_PHASE").as_deref() == Ok("camp"),
         closest_wolf: f32::INFINITY,
     })
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
@@ -110,6 +114,12 @@ fn set_target(
 }
 
 fn start_play(
+    mut commands: Commands,
+    player: Single<&Transform, With<Player>>,
+    shared: Res<crate::visuals::Shared>,
+    hud: Res<crate::visuals::Hud>,
+    assets: Res<crate::campfire::CampfireAssets>,
+    mut stats: ResMut<Stats>,
     mut next: ResMut<NextState<GameState>>,
     mut warmed_up: Local<u32>,
     mut clock: ResMut<WorldClock>,
@@ -123,6 +133,23 @@ fn start_play(
         // Set the optional capture phase only in this windowless test system.
         if std::env::var("STARVEMANIA_RECORD_PHASE").as_deref() == Ok("dawn") {
             *clock = WorldClock::preview_dawn();
+        } else if recording.camp_demo {
+            *clock = WorldClock::from_saved_time(192.5);
+            let pos = player.translation.truncate();
+            crate::campfire::spawn_fire(&mut commands, pos + Vec2::X * 83., &shared, &assets);
+            crate::campfire::Workbench::spawn(
+                &mut commands,
+                pos - Vec2::X * 85.,
+                hud.workbench.clone(),
+            );
+            inv.add(ItemKind::WolfFur, 10);
+            inv.add(ItemKind::SpiderWeb, 7);
+            stats.hunger = 17.;
+        } else if recording.backpack_demo {
+            *clock = WorldClock::default();
+            inv.equip_backpack();
+            inv.add(ItemKind::WolfFur, 3);
+            inv.move_slot(0, 11);
         } else if recording.wolf_demo {
             *clock = WorldClock::default();
             inv.add(ItemKind::GoldenSword, 1);
@@ -149,6 +176,9 @@ fn drive_player(
     art: Res<CreatureArt>,
 ) {
     recording.tick += 1;
+    if recording.camp_demo {
+        return;
+    }
     let seconds = recording.tick as f32 / SIMULATION_FPS as f32;
     if recording.wolf_demo {
         let start = player.translation.truncate();
@@ -284,7 +314,12 @@ fn capture(
             *last_battle = Some(snapshot);
         }
     }
-    if (START_AT..FINISH_AT).contains(&tick) && (tick - START_AT) % FRAME_STRIDE == 0 {
+    let stride = if recording.backpack_demo || recording.camp_demo {
+        200
+    } else {
+        FRAME_STRIDE
+    };
+    if (START_AT..FINISH_AT).contains(&tick) && (tick - START_AT) % stride == 0 {
         let index = (tick - START_AT) / FRAME_STRIDE;
         let path = recording.directory.join(format!("frame-{index:04}.png"));
         commands

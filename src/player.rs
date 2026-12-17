@@ -103,6 +103,20 @@ pub(crate) struct Hand {
 #[derive(Component)]
 pub(crate) struct HeldTool;
 
+#[derive(Component)]
+pub(crate) struct WornBackpack;
+
+pub(crate) fn update_backpack(
+    inv: Res<Inventory>,
+    mut pack: Single<&mut Visibility, With<WornBackpack>>,
+) {
+    pack.set_if_neq(if inv.has_backpack() {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
+}
+
 #[derive(SystemParam)]
 pub(crate) struct PlayerTerrain<'w, 's> {
     colliders: Query<
@@ -166,6 +180,17 @@ pub(crate) fn setup_player(
             Visibility::default(),
         ))
         .with_children(|p| {
+            p.spawn((
+                WornBackpack,
+                Sprite {
+                    image: hud.worn_backpack.clone(),
+                    custom_size: Some(Vec2::splat(39.)),
+                    ..default()
+                },
+                Transform::from_xyz(-22.5, 0., -0.002)
+                    .with_rotation(Quat::from_rotation_z(PI * 0.5)),
+                Visibility::Hidden,
+            ));
             p.spawn((
                 Mesh2d(sh.body_outline_mesh.clone()),
                 MeshMaterial2d(sh.body_outline.clone()),
@@ -337,7 +362,7 @@ pub(crate) fn attack_input(
         || selected
             .item(&inventory)
             .is_some_and(ItemKind::is_placeable)
-        || cursor_over_hotbar(&window)
+        || cursor_over_hotbar(&window, &inventory)
         || crafting.blocks_attack(&window, &inventory, &settings);
     if !blocked && mouse.pressed(MouseButton::Left) && atk.cooldown <= 0.0 && atk.swing.is_none() {
         let tool = selected.tool(&inventory);
@@ -432,6 +457,7 @@ pub(crate) fn advance_swing(
         }
 
         let mut full = false;
+        let mut depleted = false;
         let (wood, stone, gold) = match swing.tool {
             Some(tool) if tool.sword_rank().is_some() => (0, 0, 0),
             Some(ItemKind::GoldenPickaxe) => (6, 3, 2),
@@ -459,6 +485,7 @@ pub(crate) fn advance_swing(
                 ResourceKind::Berry => {
                     let Some(mut bush) = bush else { continue };
                     full |= bush.has_berries() && !bush.harvest(&mut inv);
+                    depleted |= !bush.has_berries();
                     fb.shake = 0.55;
                     fb.pulse = 0.65;
                     continue;
@@ -469,8 +496,14 @@ pub(crate) fn advance_swing(
                 (0.5, 0.4)
             } else {
                 match reserves.harvest(tf.translation.truncate(), res.kind, amount, &mut inv) {
-                    Ok(0) => (0.2, 0.0),
-                    Ok(_) => (shake, pulse),
+                    Ok((taken, empty)) => {
+                        depleted |= empty;
+                        if taken == 0 {
+                            (0.2, 0.)
+                        } else {
+                            (shake, pulse)
+                        }
+                    }
                     Err(()) => {
                         full = true;
                         (shake, pulse)
@@ -482,6 +515,8 @@ pub(crate) fn advance_swing(
         }
         if full {
             notice.show(crate::bags::FULL);
+        } else if depleted {
+            notice.show("Resource depleted");
         }
     }
     atk.swing = if swing.t >= 1.0 { None } else { Some(swing) };
