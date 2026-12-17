@@ -10,10 +10,11 @@ use crate::campfire::{Campfire, Workbench};
 use crate::crafting::Crafting;
 use crate::daylight::WorldClock;
 use crate::hud::{Notice, SelectedSlot};
-use crate::inventory::Inventory;
+use crate::inventory::{Inventory, ItemKind};
 use crate::lakes::{Droplet, Lakes, Ripple};
 use crate::player::{AttackState, Player, PlayerTerrain};
 use crate::save::RunSaves;
+use crate::wolves::{Wolf, WolfDrop, WolfPopulation};
 use crate::world::Feedback;
 use crate::GameState;
 
@@ -30,7 +31,6 @@ const CAMPFIRE_WARMTH: f32 = 3.0;
 const FIRE_DAMAGE_PER_SECOND: f32 = 10.0;
 const HP_DRAIN_PER_EMPTY: f32 = 2.5;
 const HP_REGEN: f32 = 1.0;
-const BERRY_HUNGER: f32 = 12.0;
 const DRINK_RATE: f32 = 4.0;
 const REGEN_THRESHOLD: f32 = MAX_STAT * 0.8;
 const FULL_REGEN_MULTIPLIER: f32 = 1.3;
@@ -90,9 +90,15 @@ impl Stats {
         }
     }
 
-    /// Съеденная ягода восполняет голод.
-    pub(crate) fn eat_berry(&mut self) {
-        self.hunger = (self.hunger + BERRY_HUNGER).min(MAX_STAT);
+    pub(crate) fn eat_food(&mut self, item: ItemKind) -> bool {
+        let Some(restoration) = item.hunger_restore() else {
+            return false;
+        };
+        self.hunger = (self.hunger + restoration).min(MAX_STAT);
+        if item == ItemKind::RawMeat {
+            self.health = (self.health - 5.0).max(0.0);
+        }
+        self.health <= 0.0
     }
 
     pub(crate) fn reset(&mut self) {
@@ -228,16 +234,31 @@ pub(crate) fn finish_dead_run(
     mut camera: Single<&mut Transform, (With<Camera2d>, Without<Player>)>,
     terrain: PlayerTerrain,
     lakes: Res<Lakes>,
-    transient: Query<Entity, Or<(With<Campfire>, With<Workbench>, With<Ripple>, With<Droplet>)>>,
+    transient: Query<
+        Entity,
+        Or<(
+            With<Campfire>,
+            With<Workbench>,
+            With<Ripple>,
+            With<Droplet>,
+            With<Wolf>,
+            With<WolfDrop>,
+        )>,
+    >,
     mut bushes: Query<&mut BerryBush>,
-    clocks: (ResMut<WorldClock>, ResMut<SurvivalClock>),
+    reset: (
+        ResMut<WorldClock>,
+        ResMut<SurvivalClock>,
+        ResMut<WolfPopulation>,
+    ),
     mut feedback: Query<&mut Feedback>,
 ) {
     if let Err(error) = saves.end_run() {
         ended.save_error = true;
         error!("Could not mark the dead run's save as ended: {error}");
     }
-    let (mut daylight, mut survival_clock) = clocks;
+    let (mut daylight, mut survival_clock, mut wolves) = reset;
+    *wolves = WolfPopulation::default();
     *daylight = WorldClock::default();
     *survival_clock = SurvivalClock::default();
     *inventory = Inventory::default();
@@ -266,6 +287,24 @@ pub(crate) fn finish_dead_run(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn raw_meat_costs_five_health_once_and_only_half_as_much_hunger_as_cooked() {
+        let mut stats = Stats {
+            hunger: 60.0,
+            health: 50.0,
+            ..default()
+        };
+        assert!(!stats.eat_food(ItemKind::RawMeat));
+        assert_eq!((stats.hunger, stats.health), (70.0, 45.0));
+        assert!(!stats.eat_food(ItemKind::CookedMeat));
+        assert_eq!((stats.hunger, stats.health), (90.0, 45.0));
+        assert!(!stats.eat_food(ItemKind::CookedMeat));
+        assert_eq!((stats.hunger, stats.health), (100.0, 45.0));
+        stats.health = 2.0;
+        assert!(stats.eat_food(ItemKind::RawMeat));
+        assert_eq!((stats.hunger, stats.health), (100.0, 0.0));
+    }
 
     #[test]
     fn fatal_damage_returns_to_main_menu_without_respawning() {

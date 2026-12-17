@@ -36,6 +36,11 @@ pub(crate) struct Hud {
     pub(crate) held_stone_pickaxe: Handle<Image>,
     pub(crate) golden_pickaxe: Handle<Image>,
     pub(crate) held_golden_pickaxe: Handle<Image>,
+    pub(crate) sword_icons: [Handle<Image>; 3],
+    pub(crate) held_swords: [Handle<Image>; 3],
+    pub(crate) raw_meat: Handle<Image>,
+    pub(crate) cooked_meat: Handle<Image>,
+    pub(crate) wolf_fur: Handle<Image>,
     pub(crate) workbench: Handle<Image>,
     pub(crate) berry: Handle<Image>,
     pub(crate) stats: [StatArt; 4],
@@ -699,6 +704,235 @@ fn make_drop_icon() -> Image {
     cv.into_image()
 }
 
+// Signed distance to an irregular silhouette. Used for original blade and pelt art
+// where a rounded rectangle would read as a toy or armor.
+pub(crate) fn sprite_polygon(p: Vec2, points: &[(f32, f32)]) -> f32 {
+    let mut distance = f32::INFINITY;
+    let mut inside = false;
+    for i in 0..points.len() {
+        let a = Vec2::from(points[i]);
+        let b = Vec2::from(points[(i + 1) % points.len()]);
+        distance = distance.min(sd_capsule(p, a, b, 0.0));
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y) {
+            inside = !inside;
+        }
+    }
+    if inside {
+        -distance
+    } else {
+        distance
+    }
+}
+
+fn make_sword_image(tier: usize, icon: bool) -> Image {
+    let mut art = Canvas::new(96);
+    let pivot = if icon {
+        Vec2::new(23.0, 76.0)
+    } else {
+        Vec2::new(27.0, 76.0)
+    };
+    let axis = Vec2::new(0.74, -0.67).normalize();
+    let across = axis.perp();
+    let blade = |p: Vec2, width: f32, start: f32, tip: f32| {
+        let v = p - pivot;
+        let p = Vec2::new(v.dot(axis), v.dot(across));
+        sd_round_box(
+            p - Vec2::new((start + tip - 13.0) / 2.0, 0.0),
+            Vec2::new((tip - 13.0 - start) / 2.0, width),
+            0.9,
+        )
+        .min(sd_triangle(
+            p,
+            Vec2::new(tip - 15.0, -width),
+            Vec2::new(tip, 0.0),
+            Vec2::new(tip - 15.0, width),
+        ))
+    };
+    let (main, accent, edge) = [
+        (0xAC7442, 0xD6A265, 0x52341E),
+        (0x93ADB9, 0xD6E4E9, 0x415766),
+        (0xE2B344, 0xFFDE80, 0x735628),
+    ][tier];
+    art.paint(rgb(edge, 1.0), |p| blade(p, 8.0, 19.0, 75.0) - 2.3);
+    art.paint(rgb(main, 1.0), |p| blade(p, 8.0, 19.0, 75.0));
+    art.paint(rgb(accent, 0.85), |p| {
+        let offset = p - across * 2.0;
+        blade(p, 7.3, 21.0, 71.0).max(sd_capsule(
+            offset,
+            pivot + axis * 24.0,
+            pivot + axis * 66.0,
+            2.1,
+        ))
+    });
+    let grip = |p| sd_capsule(p, pivot - axis * 6.0, pivot + axis * 19.0, 4.5);
+    art.paint(rgb(0x39251D, 1.0), |p| grip(p) - 2.0);
+    art.paint(rgb(0x7A4F32, 1.0), grip);
+    let guard = |p| {
+        sd_capsule(
+            p,
+            pivot + axis * 18.0 - across * 10.0,
+            pivot + axis * 18.0 + across * 10.0,
+            3.2,
+        )
+    };
+    art.paint(rgb(edge, 1.0), |p| guard(p) - 2.0);
+    art.paint(rgb(accent, 1.0), guard);
+    art.into_image()
+}
+
+fn make_meat_icon(cooked: bool) -> Image {
+    let mut art = Canvas::new(96);
+    let axis = Vec2::from_angle(-0.31);
+    let local = |p: Vec2| {
+        let d = p - Vec2::new(47.0, 47.0);
+        Vec2::new(d.dot(axis), d.dot(axis.perp()))
+    };
+    let ellipse = |p: Vec2, center: Vec2, radii: Vec2| {
+        (((p - center) / radii).length() - 1.0) * radii.min_element()
+    };
+    let blend = |a: f32, b: f32, radius: f32| {
+        let h = ((radius - (a - b).abs()) / radius).max(0.0);
+        a.min(b) - 0.25 * h * h * radius
+    };
+    let cut = |p| {
+        let q = local(p);
+        let lean = ellipse(q, Vec2::new(-7., 2.), Vec2::new(27., 18.));
+        let thick = ellipse(q, Vec2::new(13., -2.), Vec2::new(21., 24.));
+        let shoulder = ellipse(q, Vec2::new(-23., -4.), Vec2::new(11., 13.));
+        blend(blend(lean, thick, 8.0), shoulder, 5.0)
+    };
+    let (edge, trim, base, face, belly) = if cooked {
+        (0x382921, 0xB68C64, 0x6C3628, 0x985938, 0x623027)
+    } else {
+        (0x3E2427, 0xD0B598, 0x723139, 0xAD4F55, 0x692932)
+    };
+    art.paint(rgb(edge, 1.0), |p| cut(p) - 3.3);
+    art.paint(rgb(trim, 1.0), cut);
+    art.paint(rgb(base, 1.0), |p| cut(p) + 3.6);
+    art.paint(rgb(face, 1.0), |p| cut(p + Vec2::new(1.5, 2.0)) + 6.0);
+    art.paint(rgb(belly, 0.64), |p| (cut(p) + 5.8).max(7.0 - local(p).y));
+    // The bone is embedded in an angled cut, not an external cartoon drumstick.
+    let bone = |q: Vec2| {
+        let q = q - Vec2::new(15., -4.);
+        sd_capsule(q, Vec2::new(-3., -4.), Vec2::new(1., 3.5), 4.0)
+            .min(q.distance(Vec2::new(4.0, -2.5)) - 4.4)
+    };
+    art.paint(rgb(if cooked { 0x56372B } else { 0x68353A }, 1.0), |p| {
+        bone(local(p)) - 2.1
+    });
+    art.paint(rgb(if cooked { 0xE2B98C } else { 0xECDBBF }, 1.0), |p| {
+        bone(local(p))
+    });
+    art.paint(rgb(0xA77864, 0.84), |p| {
+        local(p).distance(Vec2::new(16., -4.)) - 2.4
+    });
+    if cooked {
+        for x in [-19., -10., -1.] {
+            art.paint(rgb(0x562D25, 0.86), |p| {
+                (cut(p) + 6.0).max(sd_capsule(
+                    local(p),
+                    Vec2::new(x, -10.),
+                    Vec2::new(x + 4., 10.),
+                    1.3,
+                ))
+            });
+        }
+        art.paint(rgb(0xC68A59, 0.88), |p| {
+            (cut(p) + 6.0).max(sd_capsule(
+                local(p),
+                Vec2::new(-19., -9.),
+                Vec2::new(-10., -14.),
+                1.05,
+            ))
+        });
+    } else {
+        for (a, b, c) in [
+            ((-23., 0.), (-16., -3.), (-9., -1.)),
+            ((-10., -1.), (-5., 3.), (2., 2.)),
+            ((-17., 12.), (-10., 9.), (-5., 10.)),
+            ((0., -13.), (5., -16.), (8., -13.)),
+            ((11., 12.), (17., 8.), (24., 9.)),
+        ] {
+            art.paint(rgb(0xD69887, 0.82), |p| {
+                let p = local(p);
+                sd_capsule(p, Vec2::from(a), Vec2::from(b), 1.15).min(sd_capsule(
+                    p,
+                    Vec2::from(b),
+                    Vec2::from(c),
+                    0.90,
+                ))
+            });
+        }
+    }
+    art.into_image()
+}
+
+fn make_fur_icon() -> Image {
+    let mut art = Canvas::new(96);
+    // Flow from the wide shoulder of the pelt into a streaked, torn taper.
+    let points = [
+        (12., 51.),
+        (18., 44.),
+        (14., 42.),
+        (23., 38.),
+        (20., 32.),
+        (32., 34.),
+        (37., 25.),
+        (45., 30.),
+        (54., 24.),
+        (62., 30.),
+        (66., 24.),
+        (71., 33.),
+        (82., 31.),
+        (78., 38.),
+        (87., 42.),
+        (81., 46.),
+        (88., 51.),
+        (75., 54.),
+        (78., 62.),
+        (68., 60.),
+        (61., 68.),
+        (55., 63.),
+        (45., 70.),
+        (41., 64.),
+        (30., 66.),
+        (28., 59.),
+        (19., 61.),
+        (21., 55.),
+    ];
+    let shape = |p| sprite_polygon(p, &points);
+    art.paint(rgb(0x36363A, 1.0), |p| shape(p) - 3.0);
+    art.paint(rgb(0x77777B, 1.0), shape);
+    art.paint(rgb(0x53545A, 1.0), |p: Vec2| {
+        (shape(p) + 0.75).max(52.0 - p.y)
+    });
+    let sweep = |p| {
+        sd_capsule(p, Vec2::new(29., 47.), Vec2::new(69., 39.), 8.0).min(sd_capsule(
+            p,
+            Vec2::new(41., 52.),
+            Vec2::new(67., 44.),
+            9.0,
+        ))
+    };
+    art.paint(rgb(0x9A9894, 1.0), |p| shape(p).max(sweep(p)));
+    for (a, b, color, width) in [
+        ((21., 51.), (39., 44.), 0xB9B8AE, 1.3),
+        ((28., 39.), (50., 33.), 0xC0BDB3, 1.5),
+        ((30., 53.), (56., 45.), 0xD2CFC2, 2.1),
+        ((38., 59.), (66., 51.), 0xA8A69E, 1.5),
+        ((48., 44.), (73., 36.), 0xCFCDBE, 1.65),
+        ((53., 59.), (76., 53.), 0x88898A, 1.75),
+        ((59., 49.), (78., 43.), 0xDAD6C7, 1.2),
+        ((31., 45.), (52., 40.), 0x8E8B83, 0.9),
+        ((23., 56.), (42., 52.), 0x67696F, 1.1),
+    ] {
+        art.paint(rgb(color, 1.0), |p| {
+            shape(p).max(sd_capsule(p, Vec2::from(a), Vec2::from(b), width))
+        });
+    }
+    art.into_image()
+}
+
 pub(crate) fn setup_shared(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -718,6 +952,11 @@ pub(crate) fn setup_shared(
         held_stone_pickaxe: images.add(make_pickaxe_image(false, ItemKind::StonePickaxe)),
         golden_pickaxe: images.add(make_pickaxe_image(true, ItemKind::GoldenPickaxe)),
         held_golden_pickaxe: images.add(make_pickaxe_image(false, ItemKind::GoldenPickaxe)),
+        sword_icons: std::array::from_fn(|tier| images.add(make_sword_image(tier, true))),
+        held_swords: std::array::from_fn(|tier| images.add(make_sword_image(tier, false))),
+        raw_meat: images.add(make_meat_icon(false)),
+        cooked_meat: images.add(make_meat_icon(true)),
+        wolf_fur: images.add(make_fur_icon()),
         workbench: images.add(make_workbench_image()),
         berry: images.add(make_berry_icon()),
         stats,

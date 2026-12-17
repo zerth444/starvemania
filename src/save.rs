@@ -112,6 +112,12 @@ fn kind_name(k: ItemKind) -> &'static str {
         ItemKind::WoodenPickaxe => "wooden_pickaxe",
         ItemKind::StonePickaxe => "stone_pickaxe",
         ItemKind::GoldenPickaxe => "golden_pickaxe",
+        ItemKind::WoodenSword => "wooden_sword",
+        ItemKind::StoneSword => "stone_sword",
+        ItemKind::GoldenSword => "golden_sword",
+        ItemKind::RawMeat => "raw_meat",
+        ItemKind::CookedMeat => "cooked_meat",
+        ItemKind::WolfFur => "wolf_fur",
         ItemKind::Campfire => "campfire",
         ItemKind::Workbench => "workbench",
     }
@@ -126,6 +132,12 @@ fn kind_from(name: &str) -> Option<ItemKind> {
         "wooden_pickaxe" => Some(ItemKind::WoodenPickaxe),
         "stone_pickaxe" => Some(ItemKind::StonePickaxe),
         "golden_pickaxe" => Some(ItemKind::GoldenPickaxe),
+        "wooden_sword" => Some(ItemKind::WoodenSword),
+        "stone_sword" => Some(ItemKind::StoneSword),
+        "golden_sword" => Some(ItemKind::GoldenSword),
+        "raw_meat" => Some(ItemKind::RawMeat),
+        "cooked_meat" => Some(ItemKind::CookedMeat),
+        "wolf_fur" => Some(ItemKind::WolfFur),
         "campfire" => Some(ItemKind::Campfire),
         "workbench" => Some(ItemKind::Workbench),
         _ => None,
@@ -211,6 +223,29 @@ mod tests {
         assert_eq!(saved_run_id(data), 42);
         assert!(parse_save(data).is_some());
         assert!(parse_save(&format!("{data}ended=1\n")).is_none());
+    }
+
+    #[test]
+    fn swords_and_wolf_loot_survive_save_round_trip() {
+        let mut inventory = Inventory::default();
+        for (item, count) in [
+            (ItemKind::WoodenSword, 1),
+            (ItemKind::StoneSword, 1),
+            (ItemKind::GoldenSword, 1),
+            (ItemKind::RawMeat, 2),
+            (ItemKind::CookedMeat, 3),
+            (ItemKind::WolfFur, 4),
+        ] {
+            assert!(inventory.add(item, count));
+        }
+        let saved = format_save(
+            &inventory,
+            Vec2::ZERO,
+            &Stats::default(),
+            WorldClock::default(),
+        );
+        let (loaded, _, _, _) = parse_save(&saved).unwrap();
+        assert!(loaded.slots == inventory.slots);
     }
 
     #[test]

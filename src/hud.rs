@@ -8,7 +8,7 @@ use bevy::text::{Font, FontSize, FontSource};
 
 use crate::campfire::PlacementPreview;
 use crate::inventory::{Inventory, ItemKind, HOTBAR_SLOTS};
-use crate::survival::{StatKind, Stats};
+use crate::survival::{RunEnded, StatKind, Stats};
 use crate::visuals::{
     Hud, Shared, StatArt, COL_BODY, STAT_BAR_H, STAT_BAR_W, STAT_FILL_H, STAT_FILL_LEFT,
     STAT_FILL_TOP, STAT_ICON_SIZE, STAT_TRACK_LEFT,
@@ -37,6 +37,16 @@ const NOTICE_BOTTOM: f32 = STATS_TOP + 12.0;
 const STATS_TRACK_TOP: f32 = (STATS_BAR_HEIGHT - STAT_BAR_H) * 0.5;
 const STAT_LEVELS: f32 = 12.0;
 const STAT_ANIMATION_SECS: f32 = 0.90;
+pub(crate) const HEALTH_FLASH_SECS: f32 = STAT_ANIMATION_SECS;
+pub(crate) const DAMAGE_FLASH_COLOR: Color = Color::srgb(1.0, 0.24, 0.22);
+pub(crate) const HEALTH_FLASH_PEAK: f32 = 0.85;
+
+pub(crate) fn health_flash_strength(elapsed: f32) -> f32 {
+    if !(0.0..HEALTH_FLASH_SECS).contains(&elapsed) {
+        return 0.0;
+    }
+    ((elapsed / HEALTH_FLASH_SECS) * std::f32::consts::PI).sin() * HEALTH_FLASH_PEAK
+}
 
 const SLOT_BG: Color = Color::srgba(0.13, 0.36, 0.37, 0.50);
 const SLOT_EDGE: Color = Color::srgba(0.30, 0.58, 0.60, 0.30);
@@ -95,12 +105,11 @@ impl StatFill {
             return COL_BODY;
         }
         let color = if self.target < self.start {
-            Color::srgb(1.0, 0.24, 0.22)
+            DAMAGE_FLASH_COLOR
         } else {
             Color::srgb(0.35, 0.94, 0.43)
         };
-        let phase = self.elapsed / STAT_ANIMATION_SECS;
-        COL_BODY.mix(&color, (phase * std::f32::consts::PI).sin() * 0.85)
+        COL_BODY.mix(&color, health_flash_strength(self.elapsed))
     }
 }
 
@@ -162,7 +171,7 @@ impl Default for SelectedSlot {
 
 impl SelectedSlot {
     fn can_select(index: usize, inventory: &Inventory) -> bool {
-        !inventory.slots[index].is_some_and(|stack| matches!(stack.kind, ItemKind::Resource(_)))
+        !inventory.slots[index].is_some_and(|stack| stack.kind.is_material())
     }
 
     fn select(&mut self, index: usize, inventory: &Inventory) {
@@ -199,6 +208,12 @@ impl SelectedSlot {
         self.finish_placement(inventory);
     }
 
+    pub(crate) fn tool(&self, inventory: &Inventory) -> Option<ItemKind> {
+        self.item(inventory)
+            .filter(|item| item.sword_rank().is_some())
+            .or_else(|| self.pickaxe(inventory))
+    }
+
     pub(crate) fn pickaxe(&self, inventory: &Inventory) -> Option<ItemKind> {
         self.item(inventory).filter(|kind| {
             matches!(
@@ -218,6 +233,12 @@ pub(crate) fn icon_for(hud: &Hud, kind: ItemKind) -> Handle<Image> {
         ItemKind::WoodenPickaxe => hud.wooden_pickaxe.clone(),
         ItemKind::StonePickaxe => hud.stone_pickaxe.clone(),
         ItemKind::GoldenPickaxe => hud.golden_pickaxe.clone(),
+        ItemKind::WoodenSword => hud.sword_icons[0].clone(),
+        ItemKind::StoneSword => hud.sword_icons[1].clone(),
+        ItemKind::GoldenSword => hud.sword_icons[2].clone(),
+        ItemKind::RawMeat => hud.raw_meat.clone(),
+        ItemKind::CookedMeat => hud.cooked_meat.clone(),
+        ItemKind::WolfFur => hud.wolf_fur.clone(),
         ItemKind::Campfire => hud.campfire.clone(),
         ItemKind::Workbench => hud.workbench.clone(),
     }
@@ -530,6 +551,7 @@ fn on_slot_click(
     mut stats: ResMut<Stats>,
     mut selected: ResMut<SelectedSlot>,
     mut commands: Commands,
+    mut next: ResMut<NextState<GameState>>,
     previews: Query<(), With<PlacementPreview>>,
 ) {
     if ev.button != PointerButton::Primary
@@ -539,9 +561,15 @@ fn on_slot_click(
         return;
     }
     if let Ok(slot) = slots.get(ev.entity) {
-        if inv.slots[slot.0].is_some_and(|stack| stack.kind == ResourceKind::Berry.into()) {
+        if let Some(food) = inv.slots[slot.0]
+            .map(|stack| stack.kind)
+            .filter(|kind| kind.hunger_restore().is_some())
+        {
             inv.take_one(slot.0);
-            stats.eat_berry();
+            if stats.eat_food(food) {
+                commands.init_resource::<RunEnded>();
+                next.set(GameState::MainMenu);
+            }
         } else if SelectedSlot::can_select(slot.0, &inv) {
             selected.select(slot.0, &inv);
             if selected.item(&inv).is_some_and(ItemKind::is_placeable) && previews.is_empty() {
@@ -816,6 +844,8 @@ mod tests {
         assert!(inventory.add(ResourceKind::Berry, 1));
         assert!(inventory.add(ItemKind::Campfire, 2));
         assert!(inventory.add(ResourceKind::Rock, 5));
+        assert!(inventory.add(ItemKind::RawMeat, 1));
+        assert!(inventory.add(ItemKind::CookedMeat, 1));
         world.insert_resource(inventory);
         world.insert_resource(Stats {
             hunger: 50.0,
@@ -823,6 +853,7 @@ mod tests {
         });
         world.insert_resource(State::new(GameState::Playing));
         world.init_resource::<SelectedSlot>();
+        world.init_resource::<NextState<GameState>>();
         world.init_resource::<DragState>();
         let berry_slot = world.spawn(Slot(1)).observe(on_slot_click).id();
         let window = world.spawn_empty().id();
@@ -857,8 +888,31 @@ mod tests {
         assert!(
             world.resource::<SelectedSlot>().pickaxe(inventory) == Some(ItemKind::WoodenPickaxe)
         );
-        assert!(world.resource::<Stats>().hunger > 50.0);
+        assert_eq!(world.resource::<Stats>().hunger, 62.0);
+        let raw_slot = world.spawn(Slot(4)).observe(on_slot_click).id();
+        let cooked_slot = world.spawn(Slot(5)).observe(on_slot_click).id();
+        world.trigger(click(raw_slot, 1));
+        world.trigger(click(raw_slot, 2)); // The already-empty slot cannot hurt twice.
+        assert_eq!(
+            (
+                world.resource::<Stats>().hunger,
+                world.resource::<Stats>().health
+            ),
+            (72.0, 95.0)
+        );
+        world.trigger(click(cooked_slot, 1));
+        assert_eq!(
+            (
+                world.resource::<Stats>().hunger,
+                world.resource::<Stats>().health
+            ),
+            (92.0, 95.0)
+        );
 
+        // The extra click on an empty food slot can select that empty slot.
+        // Re-equip before checking the pre-existing material-click behavior.
+        let pickaxe_slot = world.spawn(Slot(0)).observe(on_slot_click).id();
+        world.trigger(click(pickaxe_slot, 1));
         let stone_slot = world.spawn(Slot(3)).observe(on_slot_click).id();
         world.trigger(click(stone_slot, 1));
         assert!(

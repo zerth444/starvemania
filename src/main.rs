@@ -19,6 +19,7 @@ mod save;
 mod settings;
 mod survival;
 mod visuals;
+mod wolves;
 mod world;
 
 use bevy::prelude::*;
@@ -51,6 +52,7 @@ use settings::{
 };
 use survival::{finish_dead_run, update_survival, RunEnded, Stats, SurvivalClock};
 use visuals::setup_shared;
+use wolves::{collect_wolf_loot, populate_wolves, setup_wolf_art, update_wolves, WolfPopulation};
 use world::{extend_forest, resource_feedback, setup_world, y_sort, Rng};
 
 const WORLD_SEED: u64 = 0x5A9E_7C31_0B26_2026;
@@ -129,6 +131,7 @@ fn main() {
         .init_resource::<Crafting>()
         .init_resource::<Stats>()
         .init_resource::<SurvivalClock>()
+        .init_resource::<WolfPopulation>()
         .insert_resource(clock)
         .init_resource::<RunSaves>()
         .init_resource::<SelectedSlot>()
@@ -144,6 +147,7 @@ fn main() {
             Startup,
             (
                 setup_shared,
+                setup_wolf_art,
                 setup_campfire,
                 setup_lakes,
                 setup_world,
@@ -163,11 +167,18 @@ fn main() {
             (
                 aim_player,
                 move_player,
-                update_survival,
-                advance_crafting,
-                attack_input,
-                advance_swing,
-                (update_campfires, place_structure).chain(),
+                (
+                    update_survival,
+                    update_campfires,
+                    advance_crafting,
+                    attack_input,
+                    advance_swing,
+                    populate_wolves,
+                    update_wolves,
+                    collect_wolf_loot,
+                )
+                    .chain(),
+                place_structure,
                 update_berry_bushes,
                 animate_hands,
                 resource_feedback,

@@ -10,6 +10,12 @@ pub(crate) enum ItemKind {
     WoodenPickaxe,
     StonePickaxe,
     GoldenPickaxe,
+    WoodenSword,
+    StoneSword,
+    GoldenSword,
+    RawMeat,
+    CookedMeat,
+    WolfFur,
     Campfire,
     Workbench,
 }
@@ -22,7 +28,40 @@ impl From<ResourceKind> for ItemKind {
 
 impl ItemKind {
     pub(crate) fn stackable(self) -> bool {
-        matches!(self, Self::Resource(_) | Self::Campfire | Self::Workbench)
+        matches!(
+            self,
+            Self::Resource(_)
+                | Self::Campfire
+                | Self::Workbench
+                | Self::RawMeat
+                | Self::CookedMeat
+                | Self::WolfFur
+        )
+    }
+
+    pub(crate) fn is_material(self) -> bool {
+        matches!(
+            self,
+            Self::Resource(_) | Self::RawMeat | Self::CookedMeat | Self::WolfFur
+        )
+    }
+
+    pub(crate) fn hunger_restore(self) -> Option<f32> {
+        match self {
+            Self::Resource(ResourceKind::Berry) => Some(12.0),
+            Self::RawMeat => Some(10.0),
+            Self::CookedMeat => Some(20.0),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn sword_rank(self) -> Option<usize> {
+        match self {
+            Self::WoodenSword => Some(0),
+            Self::StoneSword => Some(1),
+            Self::GoldenSword => Some(2),
+            _ => None,
+        }
     }
 
     pub(crate) fn is_placeable(self) -> bool {
@@ -74,15 +113,17 @@ impl Inventory {
         Some(kind)
     }
 
-    pub(crate) fn take(&mut self, kind: ItemKind, mut amount: u32) -> bool {
-        let total: u64 = self
-            .slots
+    pub(crate) fn count(&self, kind: ItemKind) -> u64 {
+        self.slots
             .iter()
             .flatten()
             .filter(|stack| stack.kind == kind)
             .map(|stack| u64::from(stack.n))
-            .sum();
-        if total < u64::from(amount) {
+            .sum()
+    }
+
+    pub(crate) fn take(&mut self, kind: ItemKind, mut amount: u32) -> bool {
+        if self.count(kind) < u64::from(amount) {
             return false;
         }
         for slot in &mut self.slots {
