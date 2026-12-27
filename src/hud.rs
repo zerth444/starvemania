@@ -219,7 +219,7 @@ impl SelectedSlot {
 
     pub(crate) fn tool(&self, inventory: &Inventory) -> Option<ItemKind> {
         self.item(inventory)
-            .filter(|item| item.sword_rank().is_some())
+            .filter(|item| item.weapon())
             .or_else(|| self.pickaxe(inventory))
     }
 
@@ -251,6 +251,15 @@ pub(crate) fn icon_for(hud: &Hud, kind: ItemKind) -> Handle<Image> {
         ItemKind::WolfFur => hud.wolf_fur.clone(),
         ItemKind::Campfire => hud.campfire.clone(),
         ItemKind::Workbench => hud.workbench.clone(),
+        ItemKind::WoodenSpear => hud.shelter[0].clone(),
+        ItemKind::StoneSpear => hud.shelter[1].clone(),
+        ItemKind::GoldenSpear => hud.shelter[2].clone(),
+        ItemKind::WoodWall => hud.shelter[3].clone(),
+        ItemKind::StoneWall => hud.shelter[4].clone(),
+        ItemKind::Door => hud.shelter[5].clone(),
+        ItemKind::Spikes => hud.shelter[6].clone(),
+        ItemKind::Chest => hud.shelter[7].clone(),
+        ItemKind::LargeFire => hud.shelter[8].clone(),
     }
 }
 
@@ -585,6 +594,8 @@ fn on_slot_click(
     mut selected: ResMut<SelectedSlot>,
     mut commands: Commands,
     mut next: ResMut<NextState<GameState>>,
+    mut buildings: Query<&mut crate::shelter::Building>,
+    mut notice: Option<ResMut<Notice>>,
     previews: Query<(), With<PlacementPreview>>,
 ) {
     if ev.button != PointerButton::Primary
@@ -595,6 +606,15 @@ fn on_slot_click(
     }
     if let Ok(slot) = slots.get(ev.entity) {
         if slot.0 >= inv.slots.len() {
+            return;
+        }
+        if let Some(mut chest) = buildings
+            .iter_mut()
+            .find(|b| b.kind == ItemKind::Chest && b.open)
+        {
+            if let Some(n) = notice.as_mut() {
+                crate::shelter::transfer(&mut inv, &mut chest.storage, slot.0, n);
+            }
             return;
         }
         if let Some(food) = inv.slots[slot.0]

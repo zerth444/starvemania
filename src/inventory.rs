@@ -14,6 +14,15 @@ pub(crate) enum ItemKind {
     WoodenSword,
     StoneSword,
     GoldenSword,
+    WoodenSpear,
+    StoneSpear,
+    GoldenSpear,
+    WoodWall,
+    StoneWall,
+    Door,
+    Spikes,
+    Chest,
+    LargeFire,
     RawMeat,
     CookedMeat,
     WolfFur,
@@ -33,6 +42,12 @@ impl ItemKind {
         matches!(
             self,
             Self::Resource(_)
+                | Self::WoodWall
+                | Self::StoneWall
+                | Self::Door
+                | Self::Spikes
+                | Self::Chest
+                | Self::LargeFire
                 | Self::Campfire
                 | Self::Workbench
                 | Self::RawMeat
@@ -58,6 +73,17 @@ impl ItemKind {
         }
     }
 
+    pub(crate) fn spear_rank(self) -> Option<usize> {
+        match self {
+            Self::WoodenSpear => Some(0),
+            Self::StoneSpear => Some(1),
+            Self::GoldenSpear => Some(2),
+            _ => None,
+        }
+    }
+    pub(crate) fn weapon(self) -> bool {
+        self.sword_rank().is_some() || self.spear_rank().is_some()
+    }
     pub(crate) fn sword_rank(self) -> Option<usize> {
         match self {
             Self::WoodenSword => Some(0),
@@ -68,7 +94,17 @@ impl ItemKind {
     }
 
     pub(crate) fn is_placeable(self) -> bool {
-        matches!(self, Self::Campfire | Self::Workbench)
+        matches!(
+            self,
+            Self::Campfire
+                | Self::Workbench
+                | Self::LargeFire
+                | Self::WoodWall
+                | Self::StoneWall
+                | Self::Door
+                | Self::Spikes
+                | Self::Chest
+        )
     }
 }
 
@@ -81,6 +117,7 @@ pub(crate) struct Stack {
 /// Хотбар: каждый слот либо пуст, либо содержит стопку одного типа.
 #[derive(Resource, Clone)]
 pub(crate) struct Inventory {
+    pub(crate) hat: bool,
     pub(crate) slots: Vec<Option<Stack>>,
     // Only populated when loading a ten-slot save. Never accepts new loot.
     pub(crate) legacy: [Option<Stack>; 2],
@@ -95,6 +132,7 @@ pub(crate) fn restore_old_slots(mut inventory: ResMut<Inventory>) {
 impl Default for Inventory {
     fn default() -> Self {
         Self {
+            hat: false,
             slots: vec![None; HOTBAR_SLOTS],
             legacy: [None; 2],
         }

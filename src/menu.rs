@@ -234,6 +234,7 @@ fn on_main_load(
     mut player: Single<&mut Transform, With<Player>>,
     mut next: ResMut<NextState<GameState>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
+    shelter: crate::shelter::Scene,
     benches: Query<Entity, With<Workbench>>,
     bags: Query<Entity, With<Bag>>,
     hud: Res<Hud>,
@@ -253,6 +254,7 @@ fn on_main_load(
                 .clamp(Vec2::splat(-lim), Vec2::splat(lim));
             player.translation.x = p.x;
             player.translation.y = p.y;
+            shelter.restore(&mut commands, &hud, &loaded.shelter);
             restore_workbenches(&mut commands, &benches, &hud, loaded.workbenches);
             restore_bags(&mut commands, &bags, &hud, loaded.bags);
             next.set(GameState::Playing);
@@ -273,6 +275,7 @@ fn on_save(
     saves: Res<RunSaves>,
     reserves: Res<crate::reserves::Reserves>,
     player: Single<&Transform, With<Player>>,
+    shelter: crate::shelter::Scene,
     benches: Query<&Transform, With<Workbench>>,
     bags: Query<(&Transform, &Bag)>,
     mut status: Query<&mut Text, With<MenuStatus>>,
@@ -283,6 +286,7 @@ fn on_save(
         player.translation.truncate(),
         &stats,
         *clock,
+        shelter.save(),
         benches.iter().map(|bench| bench.translation.truncate()),
         bags.iter()
             .map(|(tf, bag)| (tf.translation.truncate(), bag)),
@@ -306,6 +310,7 @@ fn on_load(
     mut saves: ResMut<RunSaves>,
     mut player: Single<&mut Transform, With<Player>>,
     mut status: Query<&mut Text, With<MenuStatus>>,
+    shelter: crate::shelter::Scene,
     benches: Query<Entity, With<Workbench>>,
     bags: Query<Entity, With<Bag>>,
     hud: Res<Hud>,
@@ -325,6 +330,7 @@ fn on_load(
                 .clamp(Vec2::splat(-lim), Vec2::splat(lim));
             player.translation.x = p.x;
             player.translation.y = p.y;
+            shelter.restore(&mut commands, &hud, &loaded.shelter);
             restore_workbenches(&mut commands, &benches, &hud, loaded.workbenches);
             restore_bags(&mut commands, &bags, &hud, loaded.bags);
             if let Ok(mut t) = status.single_mut() {

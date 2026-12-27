@@ -216,7 +216,7 @@ pub(crate) fn update_daylight(
     mut overlay: Single<(&mut ImageNode, &mut Visibility), With<AmbientTint>>,
     camera: Single<(&Transform, &Projection), With<Camera2d>>,
     window: Single<&Window>,
-    fires: Query<&Transform, With<crate::campfire::Campfire>>,
+    fires: Query<(&Transform, &crate::campfire::Campfire)>,
     mut images: ResMut<Assets<Image>>,
     mut previous: Local<Vec<(Vec2, Vec2)>>,
 ) {
@@ -237,9 +237,10 @@ pub(crate) fn update_daylight(
     };
     let size = Vec2::new(MASK_W as f32, MASK_H as f32);
     let scale = size / (window.size().max(Vec2::ONE) * projection.scale);
-    let radius = scale * crate::campfire::HEAT_RADIUS;
+
     let mut lights = Vec::new();
-    for fire in &fires {
+    for (fire, stats) in &fires {
+        let radius = scale * stats.radius();
         let center = (fire.translation - tf.translation).truncate() * Vec2::new(1., -1.) * scale
             + size * 0.5;
         if (center + radius).min_element() > 0. && (size - center + radius).min_element() > 0. {

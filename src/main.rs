@@ -8,6 +8,7 @@ mod camera;
 mod campfire;
 mod clock_widget;
 mod crafting;
+mod creatures;
 mod daylight;
 mod hud;
 mod inventory;
@@ -19,10 +20,10 @@ mod recording;
 mod reserves;
 mod save;
 mod settings;
+mod shelter;
+mod spiders;
 mod survival;
 mod visuals;
-mod creatures;
-mod spiders;
 mod world;
 
 use bevy::prelude::*;
@@ -37,6 +38,7 @@ use clock_widget::{setup_clock, update_clock};
 use crafting::{
     advance_crafting, setup_crafting, update_craft_slot, update_crafting_progress, Crafting,
 };
+use creatures::{populate_creatures, setup_creature_art, update_creatures, Population};
 use daylight::{setup_daylight, update_daylight, WorldClock};
 use hud::{
     drag_ghost, reset_drag, select_slot, setup_ui, sync_health_bar, update_notice,
@@ -55,7 +57,6 @@ use settings::{
 };
 use survival::{finish_dead_run, update_survival, RunEnded, Stats, SurvivalClock};
 use visuals::setup_shared;
-use creatures::{populate_creatures, setup_creature_art, update_creatures, Population};
 use world::{extend_forest, resource_feedback, setup_world, y_sort, Rng};
 
 const MOVEMENT_SCALE: f32 = 0.8;
@@ -159,6 +160,7 @@ fn main() {
                 setup_player,
                 setup_camera,
                 setup_ui,
+                shelter::setup,
                 setup_crafting,
                 setup_minimap,
                 setup_daylight,
@@ -181,12 +183,13 @@ fn main() {
                     move_player,
                     advance_swing,
                     populate_creatures,
+                    shelter::spike_damage,
                     update_creatures,
                     update_survival,
                     update_campfires,
                 )
                     .chain(),
-                place_structure,
+                (shelter::interact, place_structure).chain(),
                 update_berry_bushes,
                 (animate_hands, player::update_backpack).chain(),
                 (resource_feedback, bags::feedback).chain(),
@@ -206,6 +209,7 @@ fn main() {
         .add_systems(
             PostUpdate,
             (
+                shelter::panel,
                 update_minimap,
                 update_craft_slot,
                 update_daylight,

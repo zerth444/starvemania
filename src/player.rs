@@ -74,7 +74,7 @@ impl AttackState {
     }
 
     fn speed(&self, tool: Option<ItemKind>) -> f32 {
-        if tool.and_then(ItemKind::sword_rank).is_none() {
+        if !tool.is_some_and(ItemKind::weapon) {
             PLAYER_SPEED
         } else if self.cooldown > 0.0 {
             // Include recovery so repeated attacks never grant a burst of speed.
@@ -106,10 +106,18 @@ pub(crate) struct HeldTool;
 #[derive(Component)]
 pub(crate) struct WornBackpack;
 
+#[derive(Component)]
+pub(crate) struct Hat;
 pub(crate) fn update_backpack(
     inv: Res<Inventory>,
     mut pack: Single<&mut Visibility, With<WornBackpack>>,
+    mut hat: Single<&mut Visibility, (With<Hat>, Without<WornBackpack>)>,
 ) {
+    hat.set_if_neq(if inv.hat {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
     pack.set_if_neq(if inv.has_backpack() {
         Visibility::Inherited
     } else {
@@ -180,6 +188,16 @@ pub(crate) fn setup_player(
             Visibility::default(),
         ))
         .with_children(|p| {
+            p.spawn((
+                Hat,
+                Sprite {
+                    image: hud.hat.clone(),
+                    custom_size: Some(Vec2::splat(52.)),
+                    ..default()
+                },
+                Transform::from_xyz(-17., 0., 0.007).with_rotation(Quat::from_rotation_z(PI * 0.5)),
+                Visibility::Hidden,
+            ));
             p.spawn((
                 WornBackpack,
                 Sprite {
@@ -344,6 +362,7 @@ pub(crate) fn move_player(
 
 pub(crate) fn attack_input(
     time: Res<Time>,
+    chests: Query<&crate::shelter::Building>,
     mouse: Res<ButtonInput<MouseButton>>,
     drag: Res<DragState>,
     window: Single<&Window>,
@@ -358,7 +377,8 @@ pub(crate) fn attack_input(
         atk.swing = None;
         return;
     }
-    let blocked = drag.from.is_some()
+    let blocked = chests.iter().any(|b| b.kind == ItemKind::Chest && b.open)
+        || drag.from.is_some()
         || selected
             .item(&inventory)
             .is_some_and(ItemKind::is_placeable)
@@ -418,6 +438,9 @@ pub(crate) fn advance_swing(
         // Один взмах задевает каждый ресурс в конусе перед игроком.
         let facing = (p_tf.rotation * Vec3::X).truncate().normalize_or_zero();
         let (damage, reach) = match swing.tool {
+            Some(ItemKind::WoodenSpear) => (2, 60.),
+            Some(ItemKind::StoneSpear) => (4, 65.),
+            Some(ItemKind::GoldenSpear) => (6, 70.),
             Some(ItemKind::WoodenSword) => (3, 30.0),
             Some(ItemKind::StoneSword) => (5, 34.0),
             Some(ItemKind::GoldenSword) => (8, 38.0),
@@ -459,7 +482,7 @@ pub(crate) fn advance_swing(
         let mut full = false;
         let mut depleted = false;
         let (wood, stone, gold) = match swing.tool {
-            Some(tool) if tool.sword_rank().is_some() => (0, 0, 0),
+            Some(tool) if tool.weapon() => (0, 0, 0),
             Some(ItemKind::GoldenPickaxe) => (6, 3, 2),
             Some(ItemKind::StonePickaxe) => (4, 2, 1),
             Some(ItemKind::WoodenPickaxe) => (2, 1, 0),
@@ -532,7 +555,7 @@ pub(crate) fn animate_hands(
     mut hands: Query<(&Hand, &mut Transform), (Without<Player>, Without<HeldTool>)>,
 ) {
     let tool = atk.held_tool(&selected, &inv);
-    let sword = tool.and_then(ItemKind::sword_rank).is_some();
+    let sword = tool.is_some_and(ItemKind::weapon);
     let (mut visibility, mut sprite, mut anchor, mut mount) = held.into_inner();
     visibility.set_if_neq(if tool.is_some() {
         Visibility::Inherited
@@ -550,11 +573,23 @@ pub(crate) fn animate_hands(
         };
         anchor.set_if_neq(grip);
         sprite.flip_y = !sword;
-        sprite.custom_size = Some(Vec2::splat(if sword { SWORD_SPRITE_SIZE } else { 58.0 }));
-        mount.rotation = Quat::from_rotation_z(correction);
+        sprite.custom_size = Some(Vec2::splat(if tool.spear_rank().is_some() {
+            94.
+        } else if sword {
+            SWORD_SPRITE_SIZE
+        } else {
+            58.0
+        }));
+        let tilt = if tool.spear_rank().is_some() {
+            0.30
+        } else {
+            0.
+        };
+        mount.rotation = Quat::from_rotation_z(correction - tilt);
         let image = match tool {
             ItemKind::StonePickaxe => &hud.held_stone_pickaxe,
             ItemKind::GoldenPickaxe => &hud.held_golden_pickaxe,
+            s if s.spear_rank().is_some() => &hud.shelter[s.spear_rank().unwrap()],
             sword if sword.sword_rank().is_some() => &hud.held_swords[sword.sword_rank().unwrap()],
             _ => &hud.held_wooden_pickaxe,
         };

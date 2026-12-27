@@ -41,6 +41,9 @@ pub(crate) struct Hud {
     pub(crate) raw_meat: Handle<Image>,
     pub(crate) cooked_meat: Handle<Image>,
     pub(crate) bag: Handle<Image>,
+    pub(crate) shelter: [Handle<Image>; 9],
+    pub(crate) hat: Handle<Image>,
+    pub(crate) open_door: Handle<Image>,
     pub(crate) backpack: Handle<Image>,
     pub(crate) worn_backpack: Handle<Image>,
     pub(crate) web: Handle<Image>,
@@ -405,20 +408,29 @@ fn make_berry_icon() -> Image {
     cv.into_image()
 }
 
-pub(crate) fn make_campfire_image(with_flame: bool) -> Image {
+pub(crate) fn make_campfire_image(with_flame: bool, big: bool) -> Image {
     let mut cv = Canvas::new(ICON_PX);
     let center = Vec2::splat(48.0);
-    for (start, end) in [
-        (Vec2::new(32.0, 14.0), Vec2::new(62.0, 84.0)),
-        (Vec2::new(59.0, 8.0), Vec2::new(40.0, 87.0)),
-    ] {
+    let logs: &[(Vec2, Vec2)] = if big {
+        &[
+            (Vec2::new(24., 16.), Vec2::new(72., 80.)),
+            (Vec2::new(72., 16.), Vec2::new(24., 80.)),
+            (Vec2::new(48., 8.), Vec2::new(48., 88.)),
+        ]
+    } else {
+        &[
+            (Vec2::new(32.0, 14.0), Vec2::new(62.0, 84.0)),
+            (Vec2::new(59.0, 8.0), Vec2::new(40.0, 87.0)),
+        ]
+    };
+    for &(start, end) in logs {
         cv.paint(rgb(0x51351F, 1.0), |p| sd_capsule(p, start, end, 7.0));
         cv.paint(rgb(0x85522F, 1.0), |p| {
             sd_capsule(p, start.lerp(end, 0.13), start.lerp(end, 0.86), 5.0)
         });
     }
     if with_flame {
-        for (radius, color) in crate::campfire::FLAME_LAYERS {
+        for (radius, color) in crate::campfire::flame_layers(big) {
             cv.paint(rgb(color, 1.0), |p| sd_circle(p, center, radius));
         }
     }
@@ -999,7 +1011,7 @@ pub(crate) fn setup_shared(
         wood: images.add(make_wood_icon()),
         stone: images.add(make_mineral_icon(false)),
         gold: images.add(make_mineral_icon(true)),
-        campfire: images.add(make_campfire_image(true)),
+        campfire: images.add(make_campfire_image(true, false)),
         wooden_pickaxe: images.add(make_pickaxe_image(true, ItemKind::WoodenPickaxe)),
         held_wooden_pickaxe: images.add(make_pickaxe_image(false, ItemKind::WoodenPickaxe)),
         stone_pickaxe: images.add(make_pickaxe_image(true, ItemKind::StonePickaxe)),
@@ -1011,6 +1023,9 @@ pub(crate) fn setup_shared(
         raw_meat: images.add(make_meat_icon(false)),
         cooked_meat: images.add(make_meat_icon(true)),
         bag: images.add(crate::bags::image()),
+        shelter: std::array::from_fn(|i| images.add(shelter_art(i))),
+        hat: images.add(shelter_art(9)),
+        open_door: images.add(shelter_art(10)),
         backpack: images.add(backpack_icon()),
         worn_backpack: images.add(worn_backpack_image()),
         web: images.add(crate::spiders::web_image()),
@@ -1072,3 +1087,168 @@ pub(crate) fn setup_shared(
 // Baloo 2 ExtraBold (SIL OFL), урезан до латиницы, цифр и базовой пунктуации.
 // Кириллицы в нём нет: для русского текста нужен другой шрифт.
 pub(crate) const HUD_FONT: &[u8] = include_bytes!("assets/hud.ttf");
+fn shelter_art(index: usize) -> Image {
+    let mut art = Canvas::new(96);
+    let edge = 0x492E21;
+    let wood = 0xAB6034;
+    let light = 0xD99352;
+    let rect = |a: &mut Canvas, x, y, w, h, r, c| {
+        a.paint(rgb(c, 1.), |p| {
+            sd_round_box(p - Vec2::new(x, y), Vec2::new(w, h) * 0.5, r)
+        })
+    };
+    let line = |a: &mut Canvas, x, y, u, v, r, c| {
+        a.paint(rgb(c, 1.), |p| {
+            sd_capsule(p, Vec2::new(x, y), Vec2::new(u, v), r)
+        })
+    };
+    match index {
+        0..=2 => {
+            let (rim, base, hi) = TOOL_PALETTES[index];
+            let axis = Vec2::new(0.74, -0.67).normalize();
+            let point = |d: f32, w: f32| Vec2::new(27., 76.) + axis * d + axis.perp() * w;
+            for (r, c) in [(4.8, edge), (3., light)] {
+                art.paint(rgb(c, 1.), |p| {
+                    sd_capsule(p, point(-19., 0.), point(62., 0.), r)
+                });
+            }
+            for (w, c) in [(10., rim), (7., base)] {
+                art.paint(rgb(c, 1.), |p| {
+                    sd_triangle(p, point(55., -w), point(55., w), point(55. + w * 3., 0.))
+                });
+            }
+            art.paint(rgb(hi, 1.), |p| {
+                sd_triangle(p, point(56., -6.), point(56., 0.), point(76., 0.))
+            });
+            for d in [48., 52.] {
+                art.paint(rgb(edge, 1.), |p| {
+                    sd_capsule(p, point(d, -5.), point(d, 5.), 2.)
+                });
+            }
+        }
+        3 => {
+            rect(&mut art, 48., 48., 96., 96., 10., edge);
+            for x in [17., 48., 79.] {
+                rect(&mut art, x, 48., 28., 87., 7., wood);
+                rect(&mut art, x - 3., 46., 16., 78., 6., light);
+            }
+            for y in [22., 74.] {
+                line(&mut art, 7., y, 89., y, 6., edge);
+                line(&mut art, 7., y, 89., y, 3., 0x80472C);
+            }
+        }
+        4 => {
+            rect(&mut art, 48., 48., 96., 96., 10., 0x414B50);
+            for (x, y, w) in [
+                (29., 18., 50.),
+                (76., 18., 32.),
+                (18., 48., 28.),
+                (64., 48., 56.),
+                (29., 78., 50.),
+                (76., 78., 32.),
+            ] {
+                rect(&mut art, x, y, w, 26., 6., 0x87969D);
+                rect(&mut art, x, y - 3., w - 4., 18., 5., 0xBBC6C8);
+            }
+        }
+        5 | 10 => {
+            for x in [10., 86.] {
+                rect(&mut art, x, 48., 19., 94., 6., edge);
+                rect(&mut art, x, 48., 12., 84., 4., light);
+            }
+            if index == 5 {
+                rect(&mut art, 48., 48., 64., 80., 5., edge);
+                for x in [29., 48., 67.] {
+                    rect(&mut art, x, 48., 17., 72., 3., wood);
+                }
+                line(&mut art, 25., 72., 69., 24., 5., light);
+                for y in [23., 73.] {
+                    rect(&mut art, 26., y, 24., 9., 3., 0x434044);
+                }
+                for (r, c) in [(7., edge), (4., 0xFFCE55)] {
+                    art.paint(rgb(c, 1.), |p| sd_circle(p, Vec2::new(68., 50.), r));
+                }
+            }
+        }
+        6 => {
+            let center = Vec2::splat(48.);
+            // Each corner has a single point shared by its two adjacent sides.
+            for i in 0..8 {
+                let d = Vec2::from_angle(i as f32 * std::f32::consts::FRAC_PI_4);
+                let reach = if i % 2 == 0 { 48. } else { 60. };
+                let base = center + d * 25.;
+                for (inset, half_width, color) in [(0., 15., 0x422D22), (6., 10., 0xE9BF83)] {
+                    art.paint(rgb(color, 1.), |p| {
+                        sd_triangle(
+                            p,
+                            center + d * (reach - inset),
+                            base + d.perp() * half_width,
+                            base - d.perp() * half_width,
+                        )
+                    });
+                }
+            }
+            // Solid end grain of a single log.
+            for (r, color) in [
+                (34., 0x482C1E),
+                (30., 0x90512C),
+                (25., 0xE0A660),
+                (18., 0xBB753F),
+                (14., 0xDEA05D),
+            ] {
+                art.paint(rgb(color, 1.), |p| {
+                    sd_poly(p, center, 8, r, std::f32::consts::FRAC_PI_8)
+                });
+            }
+        }
+        7 => {
+            rect(&mut art, 48., 49., 94., 73., 11., edge);
+            rect(&mut art, 48., 51., 85., 60., 7., wood);
+            rect(&mut art, 48., 34., 84., 30., 7., light);
+            rect(&mut art, 48., 51., 88., 6., 2., edge);
+            for x in [20., 76.] {
+                rect(&mut art, x, 49., 11., 67., 3., 0x593B2B);
+            }
+            rect(&mut art, 48., 53., 25., 24., 5., edge);
+            rect(&mut art, 48., 52., 17., 16., 3., 0xECC054);
+            line(&mut art, 48., 51., 48., 55., 2.8, edge);
+        }
+        8 => return make_campfire_image(true, true),
+        _ => {
+            let rim = 0x342E32;
+            let coat = 0x71646A;
+            for side in [-1., 1.] {
+                let at = |x, y| Vec2::new(48. + side * x, y);
+                for (inset, col) in [(0., rim), (6., 0xAB8D80)] {
+                    art.paint(rgb(col, 1.), |p| {
+                        sd_triangle(
+                            p,
+                            at(40. - inset, 8. + inset * 1.6),
+                            at(44. - inset, 47.),
+                            at(9. + inset, 33.),
+                        ) - 2.
+                    });
+                }
+            }
+            rect(&mut art, 48., 51., 94., 55., 23., rim);
+            rect(&mut art, 48., 51., 85., 46., 19., coat);
+            rect(&mut art, 48., 45., 67., 27., 13., 0x8B7B7B);
+            for x in [17., 79.] {
+                rect(&mut art, x, 68., 29., 35., 12., rim);
+                rect(&mut art, x, 67., 20., 26., 9., 0xCEBAA4);
+            }
+            line(&mut art, 24., 66., 72., 66., 11., rim);
+            line(&mut art, 24., 65., 72., 65., 7., 0xE3CFB3);
+            // Central tuft breaks the straight edge of the fur.
+            art.paint(rgb(coat, 1.), |p| {
+                sd_triangle(
+                    p,
+                    Vec2::new(32., 51.),
+                    Vec2::new(64., 51.),
+                    Vec2::new(48., 65.),
+                )
+            });
+        }
+    }
+    art.into_image()
+}

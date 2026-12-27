@@ -29,6 +29,7 @@ enum Station {
 enum Product {
     Item(ItemKind),
     Backpack,
+    Hat,
 }
 
 struct Recipe {
@@ -129,7 +130,7 @@ const BACKPACK: Recipe = Recipe {
     station: Station::Workbench,
     upgrade_from: None,
 };
-const RECIPES: [Recipe; 10] = [
+const RECIPES: [Recipe; 20] = [
     WOODEN_PICKAXE,
     CAMPFIRE,
     WORKBENCH,
@@ -140,16 +141,96 @@ const RECIPES: [Recipe; 10] = [
     GOLDEN_SWORD,
     COOK_MEAT,
     BACKPACK,
+    Recipe {
+        result: Product::Item(ItemKind::WoodenSpear),
+        ..WOODEN_SWORD
+    },
+    Recipe {
+        result: Product::Item(ItemKind::StoneSpear),
+        upgrade_from: Some(ItemKind::WoodenSpear),
+        ..STONE_SWORD
+    },
+    Recipe {
+        result: Product::Item(ItemKind::GoldenSpear),
+        upgrade_from: Some(ItemKind::StoneSpear),
+        ..GOLDEN_SWORD
+    },
+    Recipe {
+        result: Product::Hat,
+        ingredients: &[(ItemKind::WolfFur, 6), (ItemKind::SpiderWeb, 2)],
+        seconds: 8.,
+        station: Station::Workbench,
+        upgrade_from: None,
+    },
+    Recipe {
+        result: Product::Item(ItemKind::WoodWall),
+        ingredients: &[(ItemKind::Resource(ResourceKind::Tree), 12)],
+        seconds: 1.,
+        station: Station::None,
+        upgrade_from: None,
+    },
+    Recipe {
+        result: Product::Item(ItemKind::StoneWall),
+        ingredients: &[(ItemKind::Resource(ResourceKind::Rock), 12)],
+        seconds: 2.,
+        station: Station::Workbench,
+        upgrade_from: None,
+    },
+    Recipe {
+        result: Product::Item(ItemKind::Door),
+        ingredients: &[(ItemKind::Resource(ResourceKind::Tree), 18)],
+        seconds: 2.,
+        station: Station::None,
+        upgrade_from: None,
+    },
+    Recipe {
+        result: Product::Item(ItemKind::Spikes),
+        ingredients: &[
+            (ItemKind::Resource(ResourceKind::Tree), 15),
+            (ItemKind::Resource(ResourceKind::Rock), 5),
+        ],
+        seconds: 2.,
+        station: Station::None,
+        upgrade_from: None,
+    },
+    Recipe {
+        result: Product::Item(ItemKind::Chest),
+        ingredients: &[
+            (ItemKind::Resource(ResourceKind::Tree), 25),
+            (ItemKind::Resource(ResourceKind::Rock), 5),
+        ],
+        seconds: 4.,
+        station: Station::Workbench,
+        upgrade_from: None,
+    },
+    Recipe {
+        result: Product::Item(ItemKind::LargeFire),
+        ingredients: &[
+            (ItemKind::Resource(ResourceKind::Tree), 35),
+            (ItemKind::Resource(ResourceKind::Rock), 15),
+        ],
+        seconds: 5.,
+        station: Station::Workbench,
+        upgrade_from: None,
+    },
 ];
 
 impl Recipe {
     fn already_owned(&self, inventory: &Inventory) -> bool {
         let Product::Item(result) = self.result else {
-            return inventory.has_backpack();
+            return if matches!(self.result, Product::Hat) {
+                inventory.hat
+            } else {
+                inventory.has_backpack()
+            };
         };
         !result.stackable()
             && inventory.slots.iter().flatten().any(|stack| {
                 stack.kind == result
+                    || result
+                        .spear_rank()
+                        .zip(stack.kind.spear_rank())
+                        .is_some_and(|(desired, owned)| owned > desired)
                     || result
                         .sword_rank()
                         .zip(stack.kind.sword_rank())
@@ -184,7 +265,11 @@ impl Recipe {
             }
         }
         let Product::Item(result) = self.result else {
-            updated.equip_backpack();
+            if matches!(self.result, Product::Hat) {
+                updated.hat = true
+            } else {
+                updated.equip_backpack();
+            }
             return Some(updated);
         };
         if let Some(previous) = self.upgrade_from {
@@ -326,6 +411,7 @@ pub(crate) fn setup_crafting(
         let icon = match recipe.result {
             Product::Item(kind) => icon_for(&hud, kind),
             Product::Backpack => hud.backpack.clone(),
+            Product::Hat => hud.hat.clone(),
         };
         commands
             .spawn((
@@ -547,7 +633,10 @@ mod tests {
             assert!(inv.add(kind, 1));
         }
         let mut craft = Crafting::default();
-        let index = RECIPES.len() - 1;
+        let index = RECIPES
+            .iter()
+            .position(|r| matches!(r.result, Product::Backpack))
+            .unwrap();
         assert!(BACKPACK.output(&inv).is_none());
         inv.add(ItemKind::SpiderWeb, 1);
         assert!(inv.slots.iter().all(Option::is_some));
@@ -572,6 +661,31 @@ mod tests {
         assert!(BACKPACK.output(&inv).is_none());
     }
 
+    #[test]
+    fn spear_upgrades_keep_slot_and_do_not_replace_sword() {
+        let mut inv = Inventory::default();
+        inv.add(ItemKind::GoldenSword, 1);
+        inv.add(ResourceKind::Tree, 130);
+        inv.add(ResourceKind::Rock, 75);
+        inv.add(ResourceKind::Gold, 30);
+        let mut craft = Crafting::default();
+        for (index, kind) in [
+            (10, ItemKind::WoodenSpear),
+            (11, ItemKind::StoneSpear),
+            (12, ItemKind::GoldenSpear),
+        ] {
+            if index > 10 {
+                craft.start(index, &inv);
+                assert!(!craft.is_active());
+            }
+            craft.near_workbench = true;
+            craft.start(index, &inv);
+            craft.near_workbench = false;
+            craft.tick(Duration::from_secs(12), &mut inv);
+            assert!(inv.slots[4].is_some_and(|s| s.kind == kind));
+            assert_eq!(inv.count(ItemKind::GoldenSword), 1);
+        }
+    }
     #[test]
     fn sword_upgrades_preserve_the_slot_and_charge_approved_costs() {
         let mut inventory = Inventory::default();

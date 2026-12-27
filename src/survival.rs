@@ -188,6 +188,7 @@ pub(crate) fn update_survival(
     mut next: ResMut<NextState<GameState>>,
     fires: Query<(&Transform, &Campfire), Without<Player>>,
     mut clock: ResMut<SurvivalClock>,
+    inv: Option<Res<Inventory>>,
     mut daylight: ResMut<WorldClock>,
 ) {
     let position = player.translation.truncate();
@@ -206,7 +207,12 @@ pub(crate) fn update_survival(
         clock.elapsed += step;
         let night_exposure = daylight.advance(step);
         if !near_fire {
-            clock.exposed_night_time += night_exposure;
+            clock.exposed_night_time += night_exposure
+                * if inv.as_ref().is_some_and(|i| i.hat) {
+                    0.5
+                } else {
+                    1.
+                };
         }
         if in_water {
             clock.water_time += step;
@@ -254,6 +260,7 @@ pub(crate) fn finish_dead_run(
         Or<(
             With<Campfire>,
             With<Workbench>,
+            With<crate::shelter::Building>,
             With<Ripple>,
             With<Droplet>,
             With<Creature>,
@@ -274,7 +281,7 @@ pub(crate) fn finish_dead_run(
         ended.save_error = true;
         error!("Could not mark the dead run's save as ended: {error}");
     }
-    let (mut daylight, mut survival_clock, mut creatures,mut reserves) = reset;
+    let (mut daylight, mut survival_clock, mut creatures, mut reserves) = reset;
     *reserves = Default::default();
     *creatures = Population::default();
     *daylight = WorldClock::default();

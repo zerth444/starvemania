@@ -12,6 +12,7 @@ use crate::world::{ResourceKind, WORLD_HALF};
 const SAVE_FILE: &str = "starvemania_save.txt";
 
 pub(crate) struct SavedGame {
+    pub shelter: String,
     pub(crate) inventory: Inventory,
     pub(crate) reserves: crate::reserves::Reserves,
     pub(crate) player_position: Vec2,
@@ -61,11 +62,13 @@ impl RunSaves {
         pos: Vec2,
         stats: &Stats,
         clock: WorldClock,
+        shelter: String,
         workbenches: impl Iterator<Item = Vec2>,
         bags: impl Iterator<Item = (Vec2, &'a Bag)>,
     ) -> io::Result<()> {
         let mut text = format!("run={}\n", self.current);
         text.push_str(&format_save(inv, pos, stats, clock));
+        text.push_str(&shelter);
         reserves.write_save(&mut text);
         for bench in workbenches {
             text.push_str(&format!("bench={},{}\n", bench.x, bench.y));
@@ -93,6 +96,11 @@ impl RunSaves {
             })
             .collect();
         Some(SavedGame {
+            shelter: text
+                .lines()
+                .filter(|l| l.starts_with("build=") || l.starts_with("fire="))
+                .collect::<Vec<_>>()
+                .join("\n"),
             inventory,
             reserves: crate::reserves::Reserves::load(&text),
             player_position,
@@ -162,7 +170,7 @@ fn saved_run_id(text: &str) -> u64 {
         .unwrap_or(0)
 }
 
-fn kind_name(k: ItemKind) -> &'static str {
+pub(crate) fn kind_name(k: ItemKind) -> &'static str {
     match k {
         ItemKind::Resource(ResourceKind::Tree) => "wood",
         ItemKind::Resource(ResourceKind::Rock) => "stone",
@@ -180,10 +188,19 @@ fn kind_name(k: ItemKind) -> &'static str {
         ItemKind::WolfFur => "wolf_fur",
         ItemKind::Campfire => "campfire",
         ItemKind::Workbench => "workbench",
+        ItemKind::WoodenSpear => "WoodenSpear",
+        ItemKind::StoneSpear => "StoneSpear",
+        ItemKind::GoldenSpear => "GoldenSpear",
+        ItemKind::WoodWall => "WoodWall",
+        ItemKind::StoneWall => "StoneWall",
+        ItemKind::Door => "Door",
+        ItemKind::Spikes => "Spikes",
+        ItemKind::Chest => "Chest",
+        ItemKind::LargeFire => "LargeFire",
     }
 }
 
-fn kind_from(name: &str) -> Option<ItemKind> {
+pub(crate) fn kind_from(name: &str) -> Option<ItemKind> {
     match name {
         "wood" => Some(ResourceKind::Tree.into()),
         "stone" => Some(ResourceKind::Rock.into()),
@@ -201,6 +218,15 @@ fn kind_from(name: &str) -> Option<ItemKind> {
         "wolf_fur" => Some(ItemKind::WolfFur),
         "campfire" => Some(ItemKind::Campfire),
         "workbench" => Some(ItemKind::Workbench),
+        "WoodenSpear" => Some(ItemKind::WoodenSpear),
+        "StoneSpear" => Some(ItemKind::StoneSpear),
+        "GoldenSpear" => Some(ItemKind::GoldenSpear),
+        "WoodWall" => Some(ItemKind::WoodWall),
+        "StoneWall" => Some(ItemKind::StoneWall),
+        "Door" => Some(ItemKind::Door),
+        "Spikes" => Some(ItemKind::Spikes),
+        "Chest" => Some(ItemKind::Chest),
+        "LargeFire" => Some(ItemKind::LargeFire),
         _ => None,
     }
 }
@@ -211,6 +237,9 @@ fn format_save(inv: &Inventory, pos: Vec2, stats: &Stats, clock: WorldClock) -> 
         "x={:.1}\ny={:.1}\nhealth={:.1}\nhunger={:.1}\ncold={:.1}\nthirst={:.1}\nworld_time={}\nsince_damage={}\n",
         pos.x, pos.y, stats.health, stats.hunger, stats.cold, stats.thirst, clock.saved_time(), stats.since_damage
     );
+    if inv.hat {
+        out.push_str("hat=1\n");
+    }
     if inv.has_backpack() {
         out.push_str("backpack=1\n");
     }
@@ -224,6 +253,7 @@ fn format_save(inv: &Inventory, pos: Vec2, stats: &Stats, clock: WorldClock) -> 
 
 fn parse_save(text: &str) -> Option<(Inventory, Vec2, Stats, WorldClock)> {
     let mut inv = Inventory::default();
+    inv.hat = text.lines().any(|l| l == "hat=1");
     if text.lines().any(|line| line.trim() == "backpack=1") {
         inv.equip_backpack();
     }

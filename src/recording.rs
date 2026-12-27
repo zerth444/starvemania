@@ -72,7 +72,9 @@ pub(crate) fn setup(app: &mut App, directory: PathBuf, size: UVec2) {
         tick: 0,
         wolf_demo: std::env::var("STARVEMANIA_RECORD_PHASE").as_deref() == Ok("wolf"),
         backpack_demo: std::env::var("STARVEMANIA_RECORD_PHASE").as_deref() == Ok("backpack"),
-        camp_demo: std::env::var("STARVEMANIA_RECORD_PHASE").as_deref() == Ok("camp"),
+        camp_demo: std::env::var("STARVEMANIA_RECORD_PHASE")
+            .as_deref()
+            .is_ok_and(|s| matches!(s, "camp" | "shelter")),
         closest_wolf: f32::INFINITY,
     })
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
@@ -134,17 +136,62 @@ fn start_play(
         if std::env::var("STARVEMANIA_RECORD_PHASE").as_deref() == Ok("dawn") {
             *clock = WorldClock::preview_dawn();
         } else if recording.camp_demo {
-            *clock = WorldClock::from_saved_time(192.5);
-            let pos = player.translation.truncate();
-            crate::campfire::spawn_fire(&mut commands, pos + Vec2::X * 83., &shared, &assets);
-            crate::campfire::Workbench::spawn(
-                &mut commands,
-                pos - Vec2::X * 85.,
-                hud.workbench.clone(),
-            );
-            inv.add(ItemKind::WolfFur, 10);
-            inv.add(ItemKind::SpiderWeb, 7);
-            stats.hunger = 17.;
+            if std::env::var("STARVEMANIA_RECORD_PHASE").as_deref() == Ok("shelter") {
+                use crate::inventory::ItemKind::*;
+                let p = player.translation.truncate();
+                *clock = WorldClock::default();
+                inv.hat = true;
+                for k in [
+                    GoldenSpear,
+                    WoodWall,
+                    StoneWall,
+                    Door,
+                    Spikes,
+                    Chest,
+                    Campfire,
+                    LargeFire,
+                ] {
+                    inv.add(k, 1);
+                }
+                for (i, k) in [
+                    Spikes, WoodWall, Door, WoodWall, StoneWall, StoneWall, Spikes,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    crate::shelter::Building::new(k).spawn(
+                        &mut commands,
+                        p + Vec2::new((i as f32 - 3.) * 64., 128.),
+                        &hud,
+                    );
+                }
+                let mut chest = crate::shelter::Building::new(Chest);
+                chest.storage.add(StoneSpear, 1);
+                chest.storage.add(Spikes, 12);
+                chest.open = false;
+                chest.spawn(&mut commands, p - Vec2::X * 190., &hud);
+                crate::campfire::spawn_fire(&mut commands, p - Vec2::X * 96., &shared, &assets);
+                crate::campfire::spawn_lit(
+                    &mut commands,
+                    p + Vec2::X * 96.,
+                    &shared,
+                    &assets,
+                    true,
+                    240.,
+                );
+            } else {
+                *clock = WorldClock::from_saved_time(192.5);
+                let pos = player.translation.truncate();
+                crate::campfire::spawn_fire(&mut commands, pos + Vec2::X * 83., &shared, &assets);
+                crate::campfire::Workbench::spawn(
+                    &mut commands,
+                    pos - Vec2::X * 85.,
+                    hud.workbench.clone(),
+                );
+                inv.add(ItemKind::WolfFur, 10);
+                inv.add(ItemKind::SpiderWeb, 7);
+                stats.hunger = 17.;
+            }
         } else if recording.backpack_demo {
             *clock = WorldClock::default();
             inv.equip_backpack();
